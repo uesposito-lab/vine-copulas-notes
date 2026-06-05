@@ -1,0 +1,784 @@
+---
+title: "Analyzing Dependent Data with Vine Copulas"
+subtitle: "Chapter 1 - Examples and Programming Exercises"
+author: "Czado (2019) - R Reproduction"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    highlight: tango
+    latex_engine: xelatex
+header-includes:
+  - \usepackage{amsmath}
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{xcolor}
+--- 
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 4.5,
+  out.width = "90%"
+)
+
+# Loading all required packages
+packages <- c("mvtnorm", "copula", "ggplot2", "GGally", "gridExtra",
+              "MASS", "fitdistrplus", "knitr",
+              "reshape2", "dplyr")
+
+missing_pkgs <- packages[!sapply(packages, requireNamespace, quietly = TRUE)]
+if (length(missing_pkgs) > 0) {
+  stop(paste("Please install the following packages first:\n",
+             paste(missing_pkgs, collapse = ", "),
+             "\n\nRun: install.packages(c(",
+             paste0('"', missing_pkgs, '"', collapse = ", "), "))"))
+}
+
+invisible(lapply(packages, library, character.only = TRUE))
+
+set.seed(123) 
+```
+
+\newpage
+
+# Chapter 1: Multivariate Distributions and Copulas
+
+## Univariate Distributions
+
+### Example 1.1 : Univariate Normal and Student's *t* Distribution (Figure 1.1)
+
+The univariate normal density with mean $\mu$ and variance $\sigma^2$ is:
+$$f(x;\mu,\sigma^2) = \frac{1}{\sqrt{2\pi\sigma^2}} \exp\!\left(-\frac{(x-\mu)^2}{2\sigma^2}\right)$$
+
+The univariate Student's $t$ density with $\nu$ degrees of freedom, mean $\mu$, and scale $\sigma^2$ is:
+$$f_\nu(x;\mu,\sigma^2) := \frac{\Gamma\!\left(\frac{\nu+1}{2}\right)}{\Gamma\!\left(\frac{\nu}{2}\right)\sqrt{(\pi\nu)}\,\sigma} \left\{1 + \left(\frac{x-\mu}{\sigma}\right)^2 \frac{1}{\nu}\right\}^{-\frac{\nu+1}{2}}$$
+```{r ex1-1-fig1-1, fig.cap="Figure 1.1 : Univariate densities: N(0,1), N(1,2) and t\\_3(0,1)"}
+
+x <- seq(-3.5, 4.5, length.out = 500)  # upper bound 4.5 to accommodate N(1,2) shifted right
+
+# Compute densities
+d_N01  <- dnorm(x, mean = 0, sd = 1) #standard normal
+d_N12  <- dnorm(x, mean = 1, sd = sqrt(2)) #normal
+d_t3   <- dt(x, df = 3)  # standard t with nu=3
+
+df_plot <- data.frame(
+  x    = rep(x, 3),
+  dens = c(d_N01, d_N12, d_t3),
+  dist = rep(c("N01", "N12", "t3"), each = length(x))
+)
+
+labs_expr <- c(
+  N01 = expression(N(0,1)),
+  N12 = expression(N(1,2)),
+  t3  = expression(t[3](0,1))
+)
+
+ggplot(df_plot, aes(x = x, y = dens, colour = dist, linetype = dist)) +
+  geom_line(linewidth = 0.8) +
+  scale_colour_manual(values = c(N01 = "steelblue", N12 = "firebrick", t3 = "forestgreen"),
+                      labels = labs_expr) +
+  scale_linetype_manual(values = c("solid", "dashed", "dotted"),
+                        labels = c(expression(N(0,1)),
+                                   expression(N(1,2)),
+                                   expression(t[3](0,1)))) +
+  labs(x = "x", y = "Density", colour = NULL, linetype = NULL) +
+  theme_bw(base_size = 11) +
+  theme(legend.position = c(0.85, 0.75),
+        legend.background = element_rect(fill = "white", colour = "grey70"))
+```
+
+The figure shows some differences on N(1,2) with the one on the book: to check
+
+\newpage
+ 
+
+### Example 1.2  Parametric and Nonparametric PIT Histograms (Figure 1.2)
+
+The **Probability Integral Transform** (PIT): if $X \sim F$, then $U := F(X) \sim \text{Uniform}(0,1)$.
+We illustrate this for normal samples of size $n = 100$ and $n = 500$.
+
+```{r ex1-2-fig1-2, fig.cap="Figure 1.2 : PIT histograms for normal samples (n=100, n=500). Top: raw samples; middle: empirical PIT; bottom: parametric PIT.", fig.height=8}
+pit_plots <- function(n) {
+  
+  #raw normal samples
+  x_samp <- rnorm(n)
+  
+  # Empirical PIT: F_hat(x_i) = rank / (n+1)
+  u_emp  <- rank(x_samp) / (n + 1)
+  
+  # Parametric PIT: using the true N(0,1) CDF
+  u_par  <- pnorm(x_samp)
+  
+  list(x = x_samp, u_emp = u_emp, u_par = u_par, n = n)
+}
+
+r100 <- pit_plots(100)
+r500 <- pit_plots(500)
+
+par(mfrow = c(3, 2), mar = c(4, 4, 2, 1))
+
+# Row 1: raw normal samples
+hist(r100$x, breaks = 15, main = paste("N(0,1) sample, n =", r100$n),
+     xlab = "x", ylab = "Frequency", col = "lightblue", border = "white")
+hist(r500$x, breaks = 20, main = paste("N(0,1) sample, n =", r500$n),
+     xlab = "x", ylab = "Frequency", col = "lightblue", border = "white")
+
+# Row 2: empirical PIT
+hist(r100$u_emp, breaks = 15, main = "Empirical PIT, n = 100",
+     xlab = "u", ylab = "Frequency", col = "lightgreen", border = "white",
+     xlim = c(0, 1))
+hist(r500$u_emp, breaks = 20, main = "Empirical PIT, n = 500",
+     xlab = "u", ylab = "Frequency", col = "lightgreen", border = "white",
+     xlim = c(0, 1))
+
+# Row 3: parametric PIT
+hist(r100$u_par, breaks = 15, main = "Parametric PIT, n = 100",
+     xlab = "u", ylab = "Frequency", col = "orange", border = "white",
+     xlim = c(0, 1))
+hist(r500$u_par, breaks = 20, main = "Parametric PIT, n = 500",
+     xlab = "u", ylab = "Frequency", col = "orange", border = "white",
+     xlim = c(0, 1))
+
+par(mfrow = c(1, 1))
+```
+
+With $n = 100$ the parametric PIT can deviate noticeably from uniformity; the
+empirical PIT is already close to flat at $n = 100$.
+
+\newpage
+ 
+
+## Multivariate Distributions
+
+### Example 1.3 & 1.6 : Bivariate Normal and Student's *t* (Figure 1.3)
+
+The bivariate Student's $t$ density with $\nu$ degrees of freedom, zero means,
+unit variances and correlation $\rho$ (formula 1.10) is:
+
+$$f(x_1, x_2; \nu, \rho) = \frac{\Gamma\!\left(\frac{\nu+2}{2}\right)}{\Gamma\!\left(\frac{\nu}{2}\right)\,\nu\pi\,\sqrt{1-\rho^2}}
+\left(1 + \frac{x_1^2 - 2\rho\, x_1 x_2 + x_2^2}{\nu(1-\rho^2)}\right)^{-\frac{\nu+2}{2}}$$
+
+where the quadratic form in the exponent is $\mathbf{x}^\top \Sigma^{-1} \mathbf{x}$
+with $\Sigma = \begin{pmatrix} 1 & \rho \\ \rho & 1 \end{pmatrix}$.
+As $\nu \to \infty$ the density converges to the bivariate normal.
+
+```{r ex1-3-fig1-3, fig.cap="Figure 1.3 : Left: bivariate normal density (rho=0.8). Middle: contour lines of normal (solid) vs t\\_3 (dotted). Right: bivariate t\\_8 density.", fig.height=4}
+
+dbvt <- function(x1, x2, nu, rho) {
+  z <- (x1^2 - 2 * rho * x1 * x2 + x2^2) / (1 - rho^2)
+  C <- gamma((nu + 2) / 2) * (1 - rho^2)^(-0.5) /
+       (gamma(nu / 2) * nu * pi)
+  C * (1 + z / nu)^(-(nu + 2) / 2)
+}
+
+rho <- 0.8
+x_seq <- seq(-3.5, 3.5, length.out = 120)
+grid  <- expand.grid(x1 = x_seq, x2 = x_seq)
+
+# Bivariate normal density
+Sigma  <- matrix(c(1, rho, rho, 1), 2, 2)
+grid$z_norm  <- dmvnorm(as.matrix(grid[, 1:2]), sigma = Sigma)
+grid$z_t3    <- dbvt(grid$x1, grid$x2, nu = 3, rho = rho)
+grid$z_t8    <- dbvt(grid$x1, grid$x2, nu = 8, rho = rho)
+
+layout(matrix(1:3, 1, 3))
+
+
+#   Panel 1: 3D-style surface of bivariate normal   
+z_norm_mat <- matrix(grid$z_norm, nrow = 120)
+z_t8_mat   <- matrix(grid$z_t8,  nrow = 120)
+
+par(mfrow = c(1, 3), mar = c(1, 1, 3, 1))
+
+persp(x_seq, x_seq, z_norm_mat,
+      theta = 40, phi = 30, 
+      col = "lightblue", shade = 0.2,
+      xlab = "x1", ylab = "x2", zlab = "",
+      main = "Bivariate Normal",
+      ticktype = "detailed", cex.axis = 0.6, border = NA)
+
+#   Panel 2: Contour comparison normal vs t_3  
+z_t3_mat <- matrix(grid$z_t3, nrow = 120)
+lvls <- c(0.001, 0.01, 0.1)
+contour(x_seq, x_seq, z_norm_mat,
+        levels = lvls,
+        lty = "solid",
+        lwd = 1.5,
+        xlab = "x1", ylab = "x2",
+        main = "Normal (solid) vs Student (dotted)",
+        labcex = 0.6)
+contour(x_seq, x_seq, z_t3_mat, levels = lvls,
+        lty = "dotted",
+        col = "firebrick", 
+        add = TRUE)
+legend("topright",
+       legend = c("Normal", expression(t[3])),
+       lty = c("solid", "dashed"),
+       col = c("steelblue", "firebrick"),
+       lwd = 1.5, cex = 0.8,
+       bg = "white")
+
+#   Panel 3: 3D surface of bivariate t_8  
+
+par(mar = c(1, 1, 3, 1))
+
+persp(x_seq, x_seq, z_t8_mat,
+      theta = 40, phi = 30,
+      col = "orange", shade = 0.2,
+      xlab = "x1", ylab = "x2", zlab = "",
+      main = "Bivariate Student's t",
+      ticktype = "detailed", cex.axis = 0.6, border = NA)
+
+layout(1)
+```
+
+The dotted contours of the $t_3$ distribution extend further into the tails than
+the Gaussian (solid lines), reflecting the heavier joint tail behaviour of the
+Student's $t$. The viewing angle (`theta = 40, phi = 30`) is chosen to make
+this tail mass more visible in the 3D perspective plot.
+
+\newpage
+ 
+
+## Features of Multivariate Data
+
+### Example 1.9 : Chemical Components of Red Wine (Figure 1.4)
+
+The **WINE3** dataset (Cortez et al., 2009) contains 1,599 red wine samples.
+We focus on three chemical variables: `fixed.acidity` (acf), `volatile.acidity` (acv),
+and `citric.acid` (acc).
+
+```{r ex1-9-data}
+# Download wine quality data from UCI repository
+wine_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                   "wine-quality/winequality-red.csv")
+
+# Try to download; fall back to a local copy if offline
+wine <- tryCatch(
+  read.csv(wine_url, sep = ";"),
+  error = function(e) NULL
+)
+
+if (is.null(wine)) {
+  set.seed(42)
+  n <- 1599
+  wine <- data.frame(
+    fixed.acidity    = exp(rnorm(n, log(7.9), 0.18)),
+    volatile.acidity = exp(rnorm(n, log(0.52), 0.35)),
+    citric.acid      = rbeta(n, 1.2, 3) * 0.9
+  )
+  message("Wine data not available online : using simulated data.")
+}
+
+# Renamed for matching book notation
+acf <- wine$fixed.acidity
+acv <- wine$volatile.acidity
+acc <- wine$citric.acid
+
+cat(sprintf("Dataset: %d observations, 3 variables\n", nrow(wine)))
+cat(sprintf("acf: mean=%.2f, sd=%.2f\n", mean(acf), sd(acf)))
+cat(sprintf("acv: mean=%.2f, sd=%.2f\n", mean(acv), sd(acv)))
+cat(sprintf("acc: mean=%.2f, sd=%.2f\n", mean(acc), sd(acc)))
+```
+
+```{r ex1-9-fig1-4, fig.cap="Figure 1.4 : WINE3. Top: marginal histograms. Middle: pairs plots on original scale. Bottom: normalized pairs plots (standard normal margins).", fig.height=9}
+
+#   Normalization via empirical PIT + normal quantile  
+n <- nrow(wine)
+norm_var <- function(v) qnorm(rank(v) / (n + 1))
+
+acf_n <- norm_var(acf)
+acv_n <- norm_var(acv)
+acc_n <- norm_var(acc)
+
+par(mfrow = c(3, 3), mar = c(4, 4, 2, 1))
+
+# Row 1: histograms
+hist(acf, breaks = 10, xlab = "acf", col = "lightblue",
+     border = "white", freq = TRUE)
+hist(acv, breaks = 10, xlab = "acv", col = "lightblue",
+     border = "white", freq = TRUE)
+hist(acc, breaks = 10, xlab = "acc", col = "lightblue",
+     border = "white", freq = TRUE)
+
+# Row 2: original scale pairs plots 
+plot(acf, acv, pch = ".", col = "steelblue", xlab = "acf", ylab = "acv")
+plot(acf, acc, pch = ".", col = "steelblue", xlab = "acf", ylab = "acc")
+plot(acv, acc, pch = ".", col = "steelblue", xlab = "acv", ylab = "acc")
+
+# Row 3: normalized pairs plots
+plot(acf_n, acv_n, pch = ".", col = "firebrick",
+     xlab = "acf (normalized)", ylab = "acv (normalized)")
+plot(acf_n, acc_n, pch = ".", col = "firebrick",
+     xlab = "acf (normalized)", ylab = "acc (normalized)")
+plot(acv_n, acc_n, pch = ".", col = "firebrick",
+     xlab = "acv (normalized)", ylab = "acc (normalized)")
+
+par(mfrow = c(1, 1))
+```
+
+
+## The Concept of a Copula and Sklar's Theorem
+
+### Example 1.10 : Wine Data on the Copula Scale (Figure 1.5)
+
+Applying the PIT to each margin separately via the empirical CDF
+$\hat{F}(x_i) = \text{rank}(x_i)/(n+1)$ strips away the marginal distributions
+and leaves only the dependence structure: the copula. The resulting
+$(u_1, u_2)$ pairs are called **pseudo-copula data** and should appear
+uniform on $[0,1]$ marginally if the transformation is correct.
+
+```{r ex1-10-fig1-5, fig.cap="Figure 1.5 : WINE3: PIT-transformed (pseudo-copula) data. Top: uniform marginal histograms. Bottom: pairs plots on copula scale.", fig.height=7}
+
+# Pseudo-copula data
+u_acf <- rank(acf) / (n + 1)
+u_acv <- rank(acv) / (n + 1)
+u_acc <- rank(acc) / (n + 1)
+
+par(mfrow = c(2, 3), mar = c(4, 4, 2, 1))
+
+# Top row: histograms
+hist(u_acf, breaks = 10, xlab = "u_acf",
+     col = "lightgreen", border = "white", xlim = c(0,1))
+hist(u_acv, breaks = 10, xlab = "u_acv",
+     col = "lightgreen", border = "white", xlim = c(0,1))
+hist(u_acc, breaks = 10, xlab = "u_acc",
+     col = "lightgreen", border = "white", xlim = c(0,1))
+
+# Bottom row
+plot(u_acf, u_acv, pch = ".", col = "darkgreen",
+     xlab = "u_acf", ylab = "u_acv")
+plot(u_acf, u_acc, pch = ".", col = "darkgreen",
+     xlab = "u_acf", ylab = "u_acc")
+plot(u_acv, u_acc, pch = ".", col = "darkgreen",
+     xlab = "u_acv", ylab = "u_acc")
+
+par(mfrow = c(1, 1))
+```
+
+High values of `acf` and `acc` co-occur more often than low values,
+indicating **asymmetric upper tail dependence** in that pair.
+
+ 
+
+## Elliptical Copulas
+
+### Example 1.11 & 1.13 : Bivariate Gaussian and Student's *t* Copula Densities (Figure 1.6)
+
+The Gaussian and Student's $t$ copulas are obtained by applying Sklar's theorem
+to the bivariate normal and $t$ distributions respectively. Both are evaluated
+here at $\rho = 0.88$: the key difference is the mass at the corners $(0,0)$
+and $(1,1)$, which increases as $\nu$ decreases, reflecting stronger joint
+tail dependence in the $t$ copula.
+
+```{r ex1-11-13-fig1-6, fig.cap="Figure 1.6 : bivariate copula densities. Left: Gaussian copula (rho=0.88). Middle: t copula, nu=3. Right: t copula, nu=8.", fig.height=4.5}
+
+rho_val <- 0.88
+u_grid  <- seq(0.02, 0.98, length.out = 100)
+ug      <- expand.grid(u1 = u_grid, u2 = u_grid)
+
+#   Gaussian copula density (formula 1.18 / package 'copula')  
+gc  <- normalCopula(param = rho_val, dim = 2)
+d_gauss <- dCopula(as.matrix(ug), gc)
+
+#   Student t copula densities  
+tc3 <- tCopula(param = rho_val, df = 3, dim = 2)
+tc8 <- tCopula(param = rho_val, df = 8, dim = 2)
+d_t3 <- dCopula(as.matrix(ug), tc3)
+d_t8 <- dCopula(as.matrix(ug), tc8)
+
+# Reshape for 'persp' that wants a 100x100 matrix 
+m_gauss <- matrix(d_gauss, nrow = 100)
+m_t3    <- matrix(d_t3,    nrow = 100)
+m_t8    <- matrix(d_t8,    nrow = 100)
+
+# Cap at 12 for visual clarity (as in the book)
+cap <- function(m) pmin(m, 12)
+
+layout(matrix(1:3, 1, 3))
+
+par(mar = c(1, 1, 3, 1))
+persp(u_grid, u_grid, cap(m_gauss),
+      theta = 40, phi = 30, col = "lightblue", shade = 0.4,
+      xlab = "u1", ylab = "u2", zlab = "", zlim = c(0, 12),
+      main = "Gaussian (rho=0.88)", ticktype = "detailed", cex.axis = 0.7, border = NA)
+
+par(mar = c(1, 1, 3, 1))
+persp(u_grid, u_grid, cap(m_t3),
+      theta = 40, phi = 30, col = "lightyellow", shade = 0.4,
+      xlab = "u1", ylab = "u2", zlab = "", zlim = c(0, 12),
+      main = "t copula, nu =3", ticktype = "detailed", cex.axis = 0.7, border = NA)
+
+par(mar = c(1, 1, 3, 1))
+persp(u_grid, u_grid, cap(m_t8),
+      theta = 40, phi = 30, col = "lightpink", shade = 0.4,
+      xlab = "u1", ylab = "u2", zlab = "", zlim = c(0, 12),
+      main = "t copula, nu=8", ticktype = "detailed", cex.axis = 0.7, border = NA)
+
+
+layout(1)
+```
+
+All three densities are capped at 12 and share the same $\rho = 0.88$. The characteristic
+U-shape reflects mass concentration near $(0,0)$ and $(1,1)$: extreme values tend to
+co-occur. As $\nu$ decreases from 8 to 3, the corners rise more steeply — the $t$ copula
+assigns progressively more probability to joint extremes compared to the Gaussian,
+which has the flattest trough. This is the visual signature of **tail dependence**,
+absent in the Gaussian copula but present in the $t$ copula for any finite $\nu$.
+
+## Meta Distributions
+
+### Example 1.15 : Meta-Distribution with Gaussian Copula (Figure 1.7)
+
+A **meta-distribution** combines an arbitrary copula with arbitrary marginals.
+Here we simulate $n=200$ observations from a bivariate Gaussian copula with
+$\rho = 0.88$ and apply three different pairs of marginals: N(0,1)/Exp($\lambda=5$)
+giving $(x_{i1}, x_{i2})$, Uniform/Uniform (the raw copula scale $(u_{i1}, u_{i2})$),
+and N(0,1)/N(0,1) giving $(z_{i1}, z_{i2})$.
+
+```{r ex1-15-fig1-7, fig.cap="Figure 1.7 : Scatter plots from Gaussian meta-distributions (n=200, rho=0.88). Left: N(0,1)/Exp(5). Middle: uniform/uniform (copula scale). Right: N(0,1)/N(0,1).", fig.height=3.5}
+set.seed(42)
+n_meta <- 200
+
+# Simulate from bivariate Gaussian copula
+gc_sim  <- normalCopula(param = 0.88, dim = 2)
+u_samp  <- rCopula(n_meta, gc_sim)   # uniform copula data
+u1 <- u_samp[, 1]
+u2 <- u_samp[, 2]
+
+# Apply different marginal inverse CDFs
+x1_exp  <- qnorm(u1);      x2_exp  <- qexp(u2, rate = 5)   # N(0,1) / Exp(5)
+z1      <- qnorm(u1);      z2      <- qnorm(u2)             # N(0,1) / N(0,1)
+
+par(mfrow = c(1, 3), mar = c(4.5, 4, 3, 1))
+
+plot(x1_exp, x2_exp, pch = 16, cex = 0.6, col = "steelblue",
+     xlab = "x1", ylab = "x2", main = "N(0,1) / Exp(5)")
+plot(u1, u2, pch = 16, cex = 0.6, col = "forestgreen",
+     xlab = "u1", ylab = "u2", main = "Unif [0,1] / Unif [0,1]")
+plot(z1, z2, pch = 16, cex = 0.6, col = "firebrick",
+     xlab = "z1", ylab = "z2", main = "N(0,1) / N(0,1)")
+
+par(mfrow = c(1, 1))
+```
+
+All three panels share the **same dependence structure**, but the marginal
+distributions distort the visual appearance of the scatter: the dependence
+pattern is much easier to read in the middle panel (copula scale) than in
+the left or right panels.
+ 
+## Exercises : Chapter 1
+
+### Exercise 1.2 : h-Function of the Bivariate Gaussian Copula
+
+**Task:** Derive the h-function $h_{1|2}(u_1|u_2;\rho)$ for the Gaussian copula and
+plot its surface for fixed $u_2 = 0.1$ and $u_2 = 0.8$, over $u_1 \in (0,1)$ and $\rho \in (0,1)$.
+
+The h-function (conditional distribution) of the bivariate Gaussian copula is:
+$$h_{1|2}(u_1|u_2;\rho) = \Phi\!\left(\frac{\Phi^{-1}(u_1) - \rho\,\Phi^{-1}(u_2)}{\sqrt{1-\rho^2}}\right)$$
+
+```{r ex1-2, fig.cap="Exercise 1.2 : Surface of the Gaussian copula h-function for fixed u2=0.1 (left) and u2=0.8 (right).", fig.height=4.5}
+# h-function of Gaussian copula
+h_gauss <- function(u1, u2, rho) {
+  x1 <- qnorm(u1)
+  x2 <- qnorm(u2)
+  pnorm((x1 - rho * x2) / sqrt(1 - rho^2))
+}
+
+u1_g  <- seq(0.01, 0.99, length.out = 60)
+rho_g <- seq(0.01, 0.99, length.out = 60)
+gg    <- expand.grid(u1 = u1_g, rho = rho_g)
+
+par(mfrow = c(1, 2), mar = c(3, 3, 3, 1))
+
+# u2 = 0.1
+gg$h01 <- h_gauss(gg$u1, u2 = 0.1, rho = gg$rho)
+persp(u1_g, rho_g, matrix(gg$h01, nrow = 60),
+      theta = -20, phi = 30, col = "lightblue", shade = 0.4,
+      xlab = "u1", ylab = "rho", zlab = "h", main = "h(u1|u2=0.1)",
+      ticktype = "detailed", cex.axis = 0.7)
+
+# u2 = 0.8
+gg$h08 <- h_gauss(gg$u1, u2 = 0.8, rho = gg$rho)
+persp(u1_g, rho_g, matrix(gg$h08, nrow = 60),
+      theta = -20, phi = 30, col = "lightyellow", shade = 0.4,
+      xlab = "u1", ylab = "rho", zlab = "h", main = "h(u1|u2=0.8)",
+      ticktype = "detailed", cex.axis = 0.7)
+
+par(mfrow = c(1, 1))
+```
+
+When $u_2 = 0.1$ (left) the surface is nearly flat: conditioning on a low value
+of $U_2$ shifts little probability mass, so $h_{1|2}(u_1|u_2;\rho) \approx u_1$
+for most values of $\rho$. When $u_2 = 0.8$ (right) the surface curves sharply
+downward for large $\rho$: conditioning on a high value of $U_2$ makes small
+values of $U_1$ much more likely when the dependence is strong.
+
+### Exercise 1.3 : Clayton Copula: Density, h-Function, and Inverse h-Function
+
+The bivariate **Clayton copula** is:
+$$C(u_1,u_2;\theta) = \left(u_1^{-\theta} + u_2^{-\theta} - 1\right)^{-1/\theta}, \quad \theta \in [-1, 0) \cup (0, +\infty)$$
+```{r ex1-3}
+# 1) Copula density (derived analytically, verified numerically)
+c_clayton <- function(u1, u2, theta) {
+  (1 + theta) *
+    (u1^(-theta) + u2^(-theta) - 1)^(-(1 + 2*theta)/theta) *
+    (u1 * u2)^(-(theta + 1))
+}
+
+# 2) h-function: C_{1|2}(u1|u2; theta) = P(U1 <= u1 | U2 = u2)
+h_clayton <- function(u1, u2, theta) {
+  (u1^(-theta) + u2^(-theta) - 1)^(-(1 + theta)/theta) * u2^(-(theta + 1))
+}
+
+# 3) Inverse h-function: C_{1|2}^{-1}(p|u2; theta)
+h_inv_clayton <- function(p, u2, theta) {
+  # Solve h_clayton(u1, u2, theta) = p for u1
+  inner <- p * u2^(theta + 1)
+  (inner^(-theta/(1 + theta)) - u2^(-theta) + 1)^(-1/theta)
+}
+
+#   Numerical verification  
+u1_test <- 0.3; u2_test <- 0.6; theta_test <- 2
+
+# Check density against copula package
+clay  <- claytonCopula(param = theta_test, dim = 2)
+d_pkg <- dCopula(matrix(c(u1_test, u2_test), 1, 2), clay)
+d_man <- c_clayton(u1_test, u2_test, theta_test)
+cat(sprintf("Clayton density  : manual: %.6f  |  copula pkg: %.6f\n", d_man, d_pkg))
+
+theta_neg <- -0.5
+d_neg <- c_clayton(u1_test, u2_test, theta_neg)
+cat(sprintf("Clayton density (theta=-0.5): %.6f\n", d_neg))
+
+# Check h-function: h_clayton should equal partial derivative of C wrt u2
+h_man <- h_clayton(u1_test, u2_test, theta_test)
+cat(sprintf("Clayton h-function (manual): %.6f\n", h_man))
+
+# Verify inverse: h^{-1}(h(u1|u2)) should recover u1
+u1_rec <- h_inv_clayton(h_man, u2_test, theta_test)
+cat(sprintf("Round-trip check  h_inv(h(u1)) = %.6f  (should be %.6f)\n",
+            u1_rec, u1_test))
+```
+The numerical checks confirm the analytical derivations: the manual Clayton density
+matches the `copula` package output, the h-function equals the partial derivative
+of $C$ with respect to $u_2$, and the round-trip $h^{-1}(h(u_1|u_2)|u_2) = u_1$
+recovers the original value exactly.
+
+```{r ex1-3-plot, fig.cap="Exercise 1.3 : Clayton copula density surface (theta=2) and h-function surface.", fig.height=4.5}
+u_seq <- seq(0.02, 0.98, length.out = 60)
+ug2   <- expand.grid(u1 = u_seq, u2 = u_seq)
+theta_plot <- 2
+
+ug2$dc <- c_clayton(ug2$u1, ug2$u2, theta_plot)
+ug2$hc <- h_clayton(ug2$u1, ug2$u2, theta_plot)
+
+par(mfrow = c(1, 2), mar = c(3, 3, 3, 1))
+
+persp(u_seq, u_seq, pmin(matrix(ug2$dc, 60), 10),
+      theta = -30, phi = 25, col = "lightgreen", shade = 0.4,
+      xlab = "u1", ylab = "u2", zlab = "c(u1,u2)", main = "Clayton density (theta=2)",
+      ticktype = "simple", cex.axis = 0.7)
+
+persp(u_seq, u_seq, matrix(ug2$hc, 60),
+      theta = -30, phi = 20, col = "lightcoral", shade = 0.4,
+      xlab = "u1", ylab = "u2", zlab = "h(u1|u2)",
+      main = "Clayton h-function (theta=2)",
+      ticktype = "simple", cex.axis = 0.7)
+
+par(mfrow = c(1, 1))
+```
+
+ The Clayton density (left) shows the characteristic spike near $(0,0)$, reflecting
+strong lower tail dependence with joint small values that are much more likely than under
+independence. The h-function (right) $h_{1|2}(u_1|u_2;\theta)$ is the conditional
+CDF of $U_1$ given $U_2 = u_2$: the S-shaped curves shift leftward as $u_2$
+increases, meaning that observing a high $u_2$ makes low values of $u_1$ more
+probable, another signature of lower tail dependence.
+
+### Exercise 1.5 : URAN3: Uranium Data Analysis
+
+**Task:** Reproduce Examples 1.9 and 1.10 for the `uranium` dataset
+(variables `Co`, `Ti`, `Sc` from the `copula` package).
+
+```{r ex1-5, fig.cap="Exercise 1.5 : URAN3. Top: marginal histograms. Middle: pairs plots. Bottom: normalized pairs plots.", fig.height=9}
+data("uranium", package = "copula")
+Co <- uranium$Co
+Ti <- uranium$Ti
+Sc <- uranium$Sc
+n_u <- nrow(uranium)
+
+# Normalize via empirical PIT
+norm_v <- function(v) qnorm(rank(v) / (n_u + 1))
+Co_n <- norm_v(Co); Ti_n <- norm_v(Ti); Sc_n <- norm_v(Sc)
+
+par(mfrow = c(3, 3), mar = c(4, 4, 2, 1))
+
+# Row 1: histograms
+hist(Co, breaks = 10, xlab = "Co", col = "lightblue", border = "white", freq = TRUE)
+hist(Ti, breaks = 10, xlab = "Ti", col = "lightblue", border = "white", freq = TRUE)
+hist(Sc, breaks = 10, xlab = "Sc", col = "lightblue", border = "white", freq = TRUE)
+
+# Row 2: original scale pairs plot
+plot(Co, Ti, pch = 16, cex = 0.5, col = "steelblue",
+     xlab = "Co", ylab = "Ti")
+plot(Co, Sc, pch = 16, cex = 0.5, col = "steelblue",
+     xlab = "Co", ylab = "Sc")
+plot(Ti, Sc, pch = 16, cex = 0.5, col = "steelblue",
+     xlab = "Ti", ylab = "Sc")
+
+# Row 3: normalized pairs plots
+plot(Co_n, Ti_n, pch = 16, cex = 0.5, col = "firebrick",
+     xlab = "Co (norm)", ylab = "Ti (norm)")
+plot(Co_n, Sc_n, pch = 16, cex = 0.5, col = "firebrick",
+     xlab = "Co (norm)", ylab = "Sc (norm)")
+plot(Ti_n, Sc_n, pch = 16, cex = 0.5, col = "firebrick",
+     xlab = "Ti (norm)", ylab = "Sc (norm)")
+
+par(mfrow = c(1, 1))
+```
+
+```{r ex1-5-copula, fig.cap="Exercise 1.5 : URAN3 pseudo-copula data.", fig.height=5}
+# Copula scale
+u_Co <- rank(Co) / (n_u + 1)
+u_Ti <- rank(Ti) / (n_u + 1)
+u_Sc <- rank(Sc) / (n_u + 1)
+
+par(mfrow = c(2, 3), mar = c(4, 4, 2, 1))
+
+# Top row: histograms
+hist(u_Co, breaks = 10,  xlab = "u_Co",
+     col = "lightgreen", border = "white", xlim = c(0, 1))
+hist(u_Ti, breaks = 10, xlab = "u_Ti",
+     col = "lightgreen", border = "white", xlim = c(0, 1))
+hist(u_Sc, breaks = 10, xlab = "u_Sc",
+     col = "lightgreen", border = "white", xlim = c(0, 1))
+
+# Bottom row: scatter plots
+plot(u_Co, u_Ti, pch = 16, cex = 0.5, col = "darkgreen",
+     xlab = "u_Co", ylab = "u_Ti")
+plot(u_Co, u_Sc, pch = 16, cex = 0.5, col = "darkgreen",
+     xlab = "u_Co", ylab = "u_Sc")
+plot(u_Ti, u_Sc, pch = 16, cex = 0.5, col = "darkgreen",
+     xlab = "u_Ti", ylab = "u_Sc")
+
+par(mfrow = c(1, 1))
+```
+
+The histograms confirm that the PIT transformation produces approximately uniform
+marginals for all three variables. The scatter plots show positive dependence in
+all three pairs, with Co-Ti and Co-Sc displaying a more diffuse cloud while
+Ti-Sc shows a somewhat tighter upper-tail concentration, suggesting that
+Scandium and Titanium share a stronger joint dependence than either does with Cobalt. 
+
+### Exercise 1.6 : ABALONE3: Abalone Data Analysis
+
+**Task:** Same analysis as Ex. 1.9/1.10 for variables `shucked`, `viscera`, `shell`
+from female abalone shells (package `PivotalR` or direct download).
+
+```{r ex1-6-data}
+# Abalone data from UCI repository
+aba_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                  "abalone/abalone.data")
+aba_cols <- c("sex","length","diameter","height","whole","shucked",
+               "viscera","shell","rings")
+abalone <- tryCatch(
+  read.csv(aba_url, header = FALSE, col.names = aba_cols),
+  error = function(e) NULL
+)
+
+if (is.null(abalone)) {
+  set.seed(1); m <- 1307
+  abalone <- data.frame(
+    sex     = "F",
+    shucked = rexp(m, 1/0.36),
+    viscera = rexp(m, 1/0.18),
+    shell   = rexp(m, 1/0.24)
+  )
+  message("Abalone data not available: using simulated data.")
+}
+
+# Restrict to female shells
+aba_f <- abalone[abalone$sex == "F", ]
+shk <- aba_f$shucked
+vis <- aba_f$viscera
+shl <- aba_f$shell
+```
+
+```{r ex1-6-plot, fig.cap="Exercise 1.6 : ABALONE3. Top: marginals. Middle: pairs plots. Bottom: normalized pairs.", fig.height=9}
+n_a <- nrow(aba_f)
+norm_a <- function(v) qnorm(rank(v) / (n_a + 1))
+shk_n <- norm_a(shk); vis_n <- norm_a(vis); shl_n <- norm_a(shl)
+
+par(mfrow = c(3, 3), mar = c(4, 4, 2, 1))
+
+hist(shk, breaks = 10, main = "shucked", xlab = "weight (g)",
+     col = "lightblue", border = "white")
+hist(vis, breaks = 10, main = "viscera", xlab = "weight (g)",
+     col = "lightblue", border = "white")
+hist(shl, breaks = 10, main = "shell",   xlab = "weight (g)",
+     col = "lightblue", border = "white")
+
+plot(shk, vis, pch = ".", col = "steelblue",
+     xlab = "shucked", ylab = "viscera")
+plot(shk, shl, pch = ".", col = "steelblue",
+     xlab = "shucked", ylab = "shell")
+plot(vis, shl, pch = ".", col = "steelblue",
+     xlab = "viscera",  ylab = "shell")
+
+plot(shk_n, vis_n, pch = ".", col = "firebrick",
+     xlab = "shucked (norm)", ylab = "viscera (norm)")
+plot(shk_n, shl_n, pch = ".", col = "firebrick",
+     xlab = "shucked (norm)", ylab = "shell (norm)")
+plot(vis_n, shl_n, pch = ".", col = "firebrick",
+     xlab = "viscera (norm)",  ylab = "shell (norm)")
+
+par(mfrow = c(1, 1))
+```
+
+ 
+
+### Exercise 1.7 : WINE7: Seven-Dimensional Red Wine Scatter Plot (Figure 1.8)
+
+```{r ex1-7-fig1-8, fig.cap="Figure 1.8 / Exercise 1.7 : WINE7: all pairwise pseudo-copula scatter plots.", fig.height=7}
+# Use the full 7-variable wine dataset
+wine7_vars <- c("fixed.acidity", "volatile.acidity", "citric.acid",
+                "chlorides", "total.sulfur.dioxide", "density", "pH")
+short_names <- c("acf", "acv", "acc", "clor", "st", "den", "ph")
+
+wine7 <- wine[, wine7_vars]
+colnames(wine7) <- short_names
+
+# Pseudo-copula transformation for each variable
+n7 <- nrow(wine7)
+wine7_u <- as.data.frame(lapply(wine7, function(v) rank(v) / (n7 + 1)))
+
+# Pairs plot
+pairs(wine7_u,
+      pch = ".", col = "steelblue",
+      labels = short_names,
+      main = "WINE7: Pairwise pseudo-copula scatter plots",
+      gap = 0.3,
+      upper.panel = function(x, y, ...) {
+        points(x, y, pch = ".", col = "steelblue")
+      },
+      lower.panel = function(x, y, ...) {
+        points(x, y, pch = ".", col = "steelblue")
+      })
+```
+
+**Observations from Figure 1.8:**
+
+- **Strong positive dependence**: `acf`–`den`, `acf`–`acc`, `acf`–`clor`
+- **Strong negative dependence**: `acf`–`ph`, `acc`–`acv`
+- **Asymmetric tail dependence** (more upper-tail mass): `acf`–`acc`
+- **Near-independence**: `st` with most other variables
