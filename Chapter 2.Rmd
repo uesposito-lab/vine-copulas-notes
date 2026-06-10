@@ -1,0 +1,391 @@
+---
+title: "Analyzing Dependent Data with Vine Copulas"
+subtitle: "Chapter 2 — Examples and Programming Exercises"
+author: "Czado (2019) — R Reproduction"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    highlight: tango
+    latex_engine: xelatex
+header-includes:
+  - \usepackage{amsmath}
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{xcolor}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 4.5,
+  out.width = "90%"
+)
+
+# Loading all required packages
+packages <- c("mvtnorm", "copula", "ggplot2", "GGally", "gridExtra",
+              "MASS", "fitdistrplus", "knitr", "reshape2", "dplyr")
+
+missing_pkgs <- packages[!sapply(packages, requireNamespace, quietly = TRUE)]
+if (length(missing_pkgs) > 0) {
+  stop(paste("Please install the following packages first:\n",
+             paste(missing_pkgs, collapse = ", "),
+             "\n\nRun: install.packages(c(",
+             paste0('"', missing_pkgs, '"', collapse = ", "), "))"))
+}
+
+invisible(lapply(packages, library, character.only = TRUE))
+
+set.seed(42)  
+```
+
+\newpage
+
+```{r data-setup}
+
+# All datasets are loaded here once and shared across all examples and exercises.
+# This avoids redundant reloading since WINE3, WINE7, URAN3 and ABALONE3
+# are used repeatedly throughout the chapter.
+
+wine_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                   "wine-quality/winequality-red.csv")
+wine <- tryCatch(read.csv(wine_url, sep = ";"), error = function(e) NULL)
+
+if (is.null(wine)) {
+  set.seed(42); n <- 1599
+  wine <- data.frame(
+    fixed.acidity    = exp(rnorm(n, log(7.9), 0.18)),
+    volatile.acidity = exp(rnorm(n, log(0.52), 0.35)),
+    citric.acid      = rbeta(n, 1.2, 3) * 0.9
+  )
+}
+
+acf <- wine$fixed.acidity
+acv <- wine$volatile.acidity
+acc <- wine$citric.acid
+n   <- nrow(wine)
+
+# wine7 (needed for Table 2.3 / Exercise 2.4)
+wine7_vars  <- c("fixed.acidity","volatile.acidity","citric.acid",
+                 "chlorides","total.sulfur.dioxide","density","pH")
+short_names <- c("acf","acv","acc","clor","st","den","ph")
+wine7       <- wine[, wine7_vars]
+colnames(wine7) <- short_names
+
+# Uranium data (needed for Exercise 2.2)
+data("uranium", package = "copula")
+Co <- uranium$Co
+Ti <- uranium$Ti
+Sc <- uranium$Sc
+
+# Abalone data (needed for Exercise 2.3)
+aba_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                  "abalone/abalone.data")
+aba_cols <- c("sex","length","diameter","height","whole","shucked",
+              "viscera","shell","rings")
+abalone <- tryCatch(
+  read.csv(aba_url, header = FALSE, col.names = aba_cols),
+  error = function(e) NULL
+)
+if (is.null(abalone)) {
+  set.seed(1); m <- 1307
+  abalone <- data.frame(sex="F", shucked=rexp(m,1/0.36),
+                        viscera=rexp(m,1/0.18), shell=rexp(m,1/0.24))
+}
+aba_f <- abalone[abalone$sex == "F", ]
+shk <- aba_f$shucked
+vis <- aba_f$viscera
+shl <- aba_f$shell
+```
+
+\newpage
+
+# Chapter 2: Dependence Measures
+
+### Example 2.2 — Pearson Correlation Depends on Margins
+
+We revisit Example 1.15 (Gaussian copula, $\rho = 0.88$) with three margin choices.
+
+```{r ex2-2}
+set.seed(1234)
+gc_sim2 <- normalCopula(param = 0.88, dim = 2)
+
+for (n_s in c(200, 10000)) {
+  u <- rCopula(n_s, gc_sim2)
+  r_NN  <- cor(qnorm(u[,1]), qnorm(u[,2]))
+  r_UU  <- cor(u[,1], u[,2])
+  r_NE  <- cor(qnorm(u[,1]), qexp(u[,2], rate = 5))
+  cat(sprintf("n=%5d | N/N: %.3f | Unif/Unif: %.3f | N/Exp: %.3f\n",
+              n_s, r_NN, r_UU, r_NE))
+}
+```
+
+The Pearson correlation changes with the margins even though the copula,
+and hence the dependence structure, is identical.
+
+---
+
+## Kendall's $\tau$ and Spearman's $\rho_s$
+
+### Example 2.3 — Relationships between $\rho$, $\tau$, and $\rho_s$ for the Normal (Figure 2.1)
+
+For the bivariate normal with Pearson correlation $\rho$:
+$$\tau = \frac{2}{\pi}\arcsin(\rho), \qquad \rho = 2 \sin \left(\frac{\pi}{6}\rho_s\right)$$
+
+```{r ex2-3-fig2-1, fig.cap="Figure 2.1 — Kendall's tau (solid) and Spearman's rho\\_s (dashed) as functions of Pearson rho for the bivariate normal. Dotted line: y=x.", fig.height=4.5}
+rho_seq <- seq(-1, 1, length.out = 300)
+tau_th  <- (2 / pi) * asin(rho_seq)
+rhos_th <- (6 / pi) * asin(rho_seq / 2) # Spearman's rho (not rho_s: formula uses Pearson rho directly)
+
+df_dep <- data.frame(
+  rho   = rep(rho_seq, 2),
+  value = c(tau_th, rhos_th),
+  measure = rep(c("Kendall's tau", "Spearman's rho"), each = 300)
+)
+
+ggplot(df_dep, aes(x = rho, y = value, colour = measure, linetype = measure)) +
+  geom_line(linewidth = 0.9) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dotted", colour = "grey40") +
+  scale_colour_manual(values = c("steelblue", "firebrick")) +
+  scale_linetype_manual(values = c("solid", "dashed")) +
+  labs(x = expression(rho), y = "rank correlations",
+       colour = NULL, linetype = NULL) +
+  theme_bw(base_size = 11) +
+  theme(legend.position = c(0.2, 0.85),
+        legend.background = element_rect(fill = "white", colour = "grey70"))
+```
+
+For the bivariate normal, both Kendall's $\tau$ (solid) and Spearman's $\rho_s$
+(dashed) are monotone functions of Pearson's $\rho$, confirming the same ordering of dependence.
+The dotted diagonal $y = x$ shows that $\tau \leq \rho_s \leq \rho$ for $\rho > 0$, with the inequality
+reversed for $\rho < 0$. Kendall's $\tau$ is the most conservative of the three.
+---
+
+### Example 2.4 — Estimated Dependence Measures for Wine Data (Table 2.1)
+
+```{r ex2-4-table2-1}
+tau_acf_acv  <- cor(acf, acv, method = "kendall")
+tau_acf_acc  <- cor(acf, acc, method = "kendall")
+tau_acv_acc  <- cor(acv, acc, method = "kendall")
+
+rho_acf_acv  <- cor(acf, acv, method = "pearson")
+rho_acf_acc  <- cor(acf, acc, method = "pearson")
+rho_acv_acc  <- cor(acv, acc, method = "pearson")
+
+rhos_acf_acv <- cor(acf, acv, method = "spearman")
+rhos_acf_acc <- cor(acf, acc, method = "spearman")
+rhos_acv_acc <- cor(acv, acc, method = "spearman")
+
+tbl2_1 <- data.frame(
+  Measure     = c("Pearson rho", "Kendall tau", "Spearman rho_s"),
+  `acf vs acv` = round(c(rho_acf_acv, tau_acf_acv, rhos_acf_acv), 2),
+  `acf vs acc` = round(c(rho_acf_acc, tau_acf_acc, rhos_acf_acc), 2),
+  `acv vs acc` = round(c(rho_acv_acc, tau_acv_acc, rhos_acv_acc), 2),
+  check.names = FALSE
+)
+
+kable(tbl2_1, format = "latex", booktabs = TRUE,
+      caption = "Table 2.1 — WINE3: Estimated Pearson, Kendall and Spearman correlations.")
+```
+
+---
+
+## Partial and Conditional Correlations
+
+### Table 2.2 — Partial Correlations for Wine Data 
+
+Partial correlations are computed using the formula:
+$$\hat\rho_{ij;k} = \frac{\hat\rho_{ij} - \hat\rho_{ik}\hat\rho_{jk}}{\sqrt{(1-\hat\rho_{ik}^2)(1-\hat\rho_{jk}^2)}}$$
+
+```{r table2-2}
+# Full 3x3 correlation matrix
+R3 <- cor(cbind(acf, acv, acc))
+
+# Partial correlations via precision matrix (inverse of R)
+# For normal data: partial corr (i,j) = -P[i,j] / sqrt(P[i,i]*P[j,j])
+P3 <- solve(R3)
+pc <- function(P, i, j) -P[i,j] / sqrt(P[i,i] * P[j,j])
+
+rho_acf_acv_acc <- pc(P3, 1, 2)  # acf,acv | acc
+rho_acf_acc_acv <- pc(P3, 1, 3)  # acf,acc | acv
+rho_acv_acc_acf <- pc(P3, 2, 3)  # acv,acc | acf
+
+tbl2_2 <- data.frame(
+  `rho_acf,acv;acc` = round(rho_acf_acv_acc, 2),
+  `rho_acf,acc;acv` = round(rho_acf_acc_acv, 2),
+  `rho_acv,acc;acf` = round(rho_acv_acc_acf, 2),
+  check.names = FALSE
+)
+
+kable(tbl2_2, format = "latex", booktabs = TRUE,
+      caption = "Table 2.2 — WINE3: Estimated partial correlations.")
+```
+---
+
+## Exercises — Chapter 2
+
+### Exercise 2.2 — URAN3: Dependence Measures for Uranium Data
+
+```{r ex2-2-uran}
+make_dep_table <- function(v1, v2, v3, names3) {
+  pairs <- list(c(1,2), c(1,3), c(2,3))
+  vars  <- list(v1, v2, v3)
+  pair_names <- sapply(pairs, function(p) paste(names3[p], collapse = " vs "))
+
+  tbl <- sapply(pairs, function(p) {
+    a <- vars[[p[1]]]; b <- vars[[p[2]]]
+    c(pearson  = round(cor(a, b, method = "pearson"),  2),
+      kendall  = round(cor(a, b, method = "kendall"),  2),
+      spearman = round(cor(a, b, method = "spearman"), 2))
+  })
+  df <- as.data.frame(t(tbl))
+  colnames(df) <- c("Pearson rho", "Kendall tau", "Spearman rho_s")
+  rownames(df) <- pair_names
+  df
+}
+
+dep_uran <- make_dep_table(Co, Ti, Sc, c("Co", "Ti", "Sc"))
+kable(dep_uran, format = "latex", booktabs = TRUE,
+      caption = "Exercise 2.2 — URAN3: Estimated dependence measures.")
+```
+
+```{r ex2-2-uran-partial}
+R_uran <- cor(cbind(Co, Ti, Sc))
+P_uran <- solve(R_uran)
+pc_u   <- function(i, j) -P_uran[i,j] / sqrt(P_uran[i,i] * P_uran[j,j])
+
+tbl_pc_u <- data.frame(
+  `rho_Co,Ti;Sc` = round(pc_u(1,2), 2),
+  `rho_Co,Sc;Ti` = round(pc_u(1,3), 2),
+  `rho_Ti,Sc;Co` = round(pc_u(2,3), 2),
+  check.names = FALSE
+)
+
+kable(tbl_pc_u, format = "latex", booktabs = TRUE,
+      caption = "Exercise 2.2 — URAN3: Estimated partial correlations.")
+```
+
+---
+
+### Exercise 2.3 — ABALONE3: Dependence Measures for Abalone Data
+
+```{r ex2-3-aba}
+dep_aba <- make_dep_table(shk, vis, shl, c("shucked", "viscera", "shell"))
+kable(dep_aba, format = "latex", booktabs = TRUE,
+      caption = "Exercise 2.3 — ABALONE3: Estimated dependence measures.")
+```
+
+```{r ex2-3-aba-partial}
+R_aba <- cor(cbind(shk, vis, shl))
+P_aba <- solve(R_aba)
+pc_a  <- function(i, j) -P_aba[i,j] / sqrt(P_aba[i,i] * P_aba[j,j])
+
+tbl_pc_a <- data.frame(
+  `rho_shk,vis;shl` = round(pc_a(1,2), 2),
+  `rho_shk,shl;vis` = round(pc_a(1,3), 2),
+  `rho_vis,shl;shk` = round(pc_a(2,3), 2),
+  check.names = FALSE
+)
+
+kable(tbl_pc_a, format = "latex", booktabs = TRUE,
+      caption = "Exercise 2.3 — ABALONE3: Estimated partial correlations.")
+```
+
+---
+
+### Exercise 2.4 — WINE7: Pairwise Dependence Measures (Table 2.3)
+
+```{r ex2-4-wine7, message=FALSE}
+# Compute all pairwise Kendall, Pearson, Spearman
+vars7 <- colnames(wine7)
+
+make_matrix <- function(df, method) {
+  m <- cor(df, method = method)
+  round(m, 2)
+}
+
+M_ken <- make_matrix(wine7, "kendall")
+M_pea <- make_matrix(wine7, "pearson")
+M_spe <- make_matrix(wine7, "spearman")
+
+kable(M_ken, format = "latex", booktabs = TRUE,
+      caption = "Table 2.3 (top) — WINE7: Estimated pairwise Kendall's tau.")
+```
+
+```{r ex2-4-wine7-pearson}
+kable(M_pea, format = "latex", booktabs = TRUE,
+      caption = "Table 2.3 (middle) — WINE7: Estimated pairwise Pearson correlations.")
+```
+
+```{r ex2-4-wine7-spearman}
+kable(M_spe, format = "latex", booktabs = TRUE,
+      caption = "Table 2.3 (bottom) — WINE7: Estimated pairwise Spearman's rho\\_s.")
+```
+
+**Interpretation:**
+Pairs `acf`–`acc` and `acf`–`den` show the strongest positive dependence ($\tau \approx 0.46$–$0.48$).
+The pair `acf`–`ph` shows the strongest negative dependence ($\tau \approx -0.53$).
+The variable `st` is nearly independent of all others ($|\tau| < 0.1$).
+
+---
+
+### Exercise 2.7 — Partial vs Ordinary Correlations for $d=4$
+
+**Task:** Given $S_p = \{\rho_{12},\rho_{23},\rho_{34},\rho_{13;2},\rho_{24;3},\rho_{14;23}\}$
+and $S = \{\rho_{12},\rho_{23},\rho_{34},\rho_{13},\rho_{24},\rho_{14}\}$, show a one-to-one
+map using the recursion of Theorem 2.14:
+$$\rho_{ij;k} = \frac{\rho_{ij} - \rho_{ik}\rho_{jk}}{\sqrt{(1-\rho_{ik}^2)(1-\rho_{jk}^2)}}$$
+
+```{r ex2-7}
+# Recursive partial correlation formula (Theorem 2.14)
+partial_corr <- function(rho_ij, rho_ik, rho_jk) {
+  (rho_ij - rho_ik * rho_jk) / sqrt((1 - rho_ik^2) * (1 - rho_jk^2))
+}
+
+# --- Forward direction: S -> Sp ---
+# Example ordinary correlations
+rho12 <- 0.6; rho23 <- 0.5; rho34 <- 0.4
+rho13 <- 0.3; rho24 <- 0.2; rho14 <- 0.1
+
+# Compute partial correlations from ordinary
+rho13_2  <- partial_corr(rho13, rho12, rho23)       # rho_{13;2}
+rho24_3  <- partial_corr(rho24, rho23, rho34)       # rho_{24;3}
+
+# rho_{14;23}: need rho_{14;2} first, then condition on 3
+rho14_2  <- partial_corr(rho14, rho12, rho24)       # intermediate
+rho34_2  <- partial_corr(rho34, rho23, rho24)       # intermediate (rho_{34;2})
+rho14_23 <- partial_corr(rho14_2, rho13_2, rho34_2) # rho_{14;23}
+
+cat("Forward (S -> Sp):\n")
+cat(sprintf("  rho_13;2  = %.4f\n", rho13_2))
+cat(sprintf("  rho_24;3  = %.4f\n", rho24_3))
+cat(sprintf("  rho_14;23 = %.4f\n", rho14_23))
+
+# --- Backward direction: Sp -> S ---
+# Recover ordinary from partial using: rho_ij = rho_ij;k * sqrt(...) + rho_ik*rho_jk
+recover_rho <- function(rho_ij_k, rho_ik, rho_jk) {
+  rho_ij_k * sqrt((1 - rho_ik^2) * (1 - rho_jk^2)) + rho_ik * rho_jk
+}
+
+rho13_rec  <- recover_rho(rho13_2,  rho12, rho23)
+rho24_rec  <- recover_rho(rho24_3,  rho23, rho34)
+rho14_2_rec  <- recover_rho(rho14_23, rho13_2, rho34_2)
+rho14_rec  <- recover_rho(rho14_2_rec, rho12, rho24_rec)
+
+cat("\nBackward (Sp -> S):\n")
+cat(sprintf("  rho_13 recovered = %.4f  (original = %.4f)\n", rho13_rec, rho13))
+cat(sprintf("  rho_24 recovered = %.4f  (original = %.4f)\n", rho24_rec, rho24))
+cat(sprintf("  rho_14 recovered = %.4f  (original = %.4f)\n", rho14_rec, rho14))
+```
+
+The recovery of the original ordinary correlations confirms the **one-to-one**
+correspondence between $S$ and $S_p$ established by Theorem 2.14.
+

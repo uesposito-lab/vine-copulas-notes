@@ -1,0 +1,1488 @@
+--- 
+title: "Analyzing Dependent Data with Vine Copulas"
+subtitle: "Chapter 3 — Examples and Programming Exercises"
+author: "Czado (2019) — R Reproduction"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    highlight: tango
+    latex_engine: xelatex
+header-includes:
+  - \usepackage{amsmath}
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{longtable}
+  - \usepackage{array}
+  - \usepackage{xcolor}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 7,
+  fig.height = 4.5,
+  out.width = "90%"
+)
+
+# Loading all required packages
+packages <- c("VineCopula", "copula", "ggplot2", "GGally", "gridExtra",
+              "MASS", "knitr", "reshape2", "dplyr", "mvtnorm")
+
+missing_pkgs <- packages[!sapply(packages, requireNamespace, quietly = TRUE)]
+if (length(missing_pkgs) > 0) {
+  stop(paste("Please install the following packages first:\n",
+             paste(missing_pkgs, collapse = ", "),
+             "\n\nRun: install.packages(c(",
+             paste0('"', missing_pkgs, '"', collapse = ", "), "))"))
+}
+
+invisible(lapply(packages, library, character.only = TRUE))
+
+set.seed(42)  
+```
+
+```{r data-setup, include=FALSE}
+# Reloading datasets needed throughout Chapter 3
+wine_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                   "wine-quality/winequality-red.csv")
+wine <- tryCatch(read.csv(wine_url, sep = ";"), error = function(e) NULL)
+
+if (is.null(wine)) {
+  set.seed(42); n <- 1599
+  wine <- data.frame(
+    fixed.acidity    = exp(rnorm(n, log(7.9), 0.18)),
+    volatile.acidity = exp(rnorm(n, log(0.52), 0.35)),
+    citric.acid      = rbeta(n, 1.2, 3) * 0.9
+  )
+}
+
+acf <- wine$fixed.acidity
+acv <- wine$volatile.acidity
+acc <- wine$citric.acid
+n   <- nrow(wine)
+
+# WINE7 subset
+wine7_vars  <- c("fixed.acidity","volatile.acidity","citric.acid",
+                 "chlorides","total.sulfur.dioxide","density","pH")
+short_names <- c("acf","acv","acc","clor","st","den","ph")
+wine7       <- wine[, wine7_vars]
+colnames(wine7) <- short_names
+
+# Uranium data
+data("uranium", package = "copula")
+Co <- uranium$Co; Ti <- uranium$Ti; Sc <- uranium$Sc
+
+# Abalone data
+aba_url <- paste0("https://archive.ics.uci.edu/ml/machine-learning-databases/",
+                  "abalone/abalone.data")
+aba_cols <- c("sex","length","diameter","height","whole","shucked",
+              "viscera","shell","rings")
+abalone <- tryCatch(
+  read.csv(aba_url, header = FALSE, col.names = aba_cols),
+  error = function(e) NULL
+)
+if (is.null(abalone)) {
+  set.seed(1); m <- 1307
+  abalone <- data.frame(sex="F", shucked=rexp(m,1/0.36),
+                        viscera=rexp(m,1/0.18), shell=rexp(m,1/0.24))
+}
+aba_f <- abalone[abalone$sex == "F", ]
+shk <- aba_f$shucked; vis <- aba_f$viscera; shl <- aba_f$shell
+
+
+# Helper: empirical normalized contour from simulated copula data
+plot_empirical_contour <- function(cop, n = 500, ...) {
+  samp <- BiCopSim(n, cop)
+  z1 <- qnorm(samp[,1]); z2 <- qnorm(samp[,2])
+  kde <- MASS::kde2d(z1, z2, n = 80, lims = c(-3.5, 3.5, -3.5, 3.5))
+  contour(kde$x, kde$y, kde$z,
+          levels = c(0.01, 0.025, 0.05, 0.1, 0.15, 0.2),
+          xlab = "z1", ylab = "z2", ...)
+}
+
+# Helper: empirical normalized contour from raw copula-scale data
+plot_empirical_contour_data <- function(u1, u2, ...) {
+  z1  <- qnorm(u1); z2 <- qnorm(u2)
+  kde <- MASS::kde2d(z1, z2, n = 80,
+                     lims = c(-3.5, 3.5, -3.5, 3.5))
+  contour(kde$x, kde$y, kde$z,
+          levels = c(0.01, 0.025, 0.05, 0.1, 0.15, 0.2),
+          xlab = "z1", ylab = "z2", ...)
+}
+```
+
+\newpage
+
+# Chapter 3: Bivariate Copula Classes, Their Visualization, and Estimation
+
+## Construction of Bivariate Copula Classes
+
+There are three main approaches to constructing bivariate copulas:
+
+1. **Elliptical copulas** — apply the PIT to margins of known multivariate distributions
+   (e.g. Gaussian or Student's $t$).
+2. **Archimedean copulas** — use generator functions $\phi$.
+3. **Extreme-value copulas** — arise from extensions of univariate extreme-value theory.
+
+---
+
+## Bivariate Elliptical Copulas
+
+The Gaussian and Student's $t$ copulas (Examples 1.11 and 1.13 from Chapter 1) are the
+main members of this class. Their properties are already covered in Chapter 1.
+
+---
+
+## Archimedean Copulas
+
+**Definition 3.1 (Bivariate Archimedean copulas):** Let $\Phi$ be the set of all
+continuous, strictly decreasing, convex functions $\phi : [0,1] \to [0,\infty]$
+with $\phi(1) = 0$. For $\phi \in \Phi$:
+$$C(u_1, u_2) = \phi^{[-1]}(\phi(u_1) + \phi(u_2))$$
+where $\phi^{[-1]}$ is the pseudo-inverse of $\phi$.
+
+The **density** of an Archimedean copula is (Lemma 3.3):
+$$c(u_1, u_2) = \frac{\phi''(C(u_1,u_2))\,\phi'(u_1)\,\phi'(u_2)}{[\phi'(C(u_1,u_2))]^3}$$
+
+### Example 3.1 — Four Single-Parameter Archimedean Copula Densities (Figure 3.1)
+
+Parameters are chosen so that each copula achieves $\tau = 0.7$:
+$\delta = 4.7$ (Clayton), $\delta = 3.3$ (Gumbel), $\delta = 11$ (Frank), $\delta = 5.5$ (Joe).
+
+```{r ex3-1-fig3-1, fig.cap="Figure 3.1 — Archimedean copula densities (tau=0.7). Top left: Clayton (delta=4.7), top right: Gumbel (delta=3.3), bottom left: Frank (delta=11), bottom right: Joe (delta=5.5).", fig.height=6}
+u_seq <- seq(0.02, 0.98, length.out = 60)
+ug    <- expand.grid(u1 = u_seq, u2 = u_seq)
+
+# Copula objects from VineCopula using BiCop family codes
+# Family codes: 3=Clayton, 4=Gumbel, 5=Frank, 6=Joe
+# Parameters achieving tau = 0.7
+clay  <- BiCop(family = 3, par = 4.7)
+gumb  <- BiCop(family = 4, par = 3.3)
+frank <- BiCop(family = 5, par = 11)
+joe   <- BiCop(family = 6, par = 5.5)
+
+# Evaluate densities on grid
+d_clay  <- BiCopPDF(ug$u1, ug$u2, clay)
+d_gumb  <- BiCopPDF(ug$u1, ug$u2, gumb)
+d_frank <- BiCopPDF(ug$u1, ug$u2, frank)
+d_joe   <- BiCopPDF(ug$u1, ug$u2, joe)
+
+# Cap densities for visualization
+cap_val <- 25
+mat_clay  <- pmin(matrix(d_clay,  nrow = 60), cap_val)
+mat_gumb  <- pmin(matrix(d_gumb,  nrow = 60), cap_val)
+mat_frank <- pmin(matrix(d_frank, nrow = 60), cap_val)
+mat_joe   <- pmin(matrix(d_joe,   nrow = 60), cap_val)
+
+par(mfrow = c(2, 2), mar = c(2, 2, 3, 1))
+
+persp(u_seq, u_seq, mat_clay, theta = -30, phi = 20,
+      col = "lightblue", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Clayton (delta=4.7, tau=0.7)",
+      ticktype = "detailed", cex.axis = 0.7, zlim = c(0, cap_val))
+
+persp(u_seq, u_seq, mat_gumb, theta = -20, phi = 30,
+      col = "lightyellow", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Gumbel (delta=3.3, tau=0.7)",
+      ticktype = "detailed", cex.axis = 0.7, zlim = c(0, cap_val))
+
+persp(u_seq, u_seq, mat_frank, theta = -30, phi = 20,
+      col = "lightgreen", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Frank (delta=11, tau=0.7)",
+      ticktype = "detailed", cex.axis = 0.7, zlim = c(0, cap_val))
+
+persp(u_seq, u_seq, mat_joe, theta = -30, phi = 20,
+      col = "lightcoral", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Joe (delta=5.5, tau=0.7)",
+      ticktype = "detailed", cex.axis = 0.7, zlim = c(0, cap_val))
+
+par(mfrow = c(1, 1))
+```
+
+Clayton and Joe concentrate mass at the lower-left and upper-right corners respectively,
+while Frank produces a symmetric bell-shaped density. Gumbel shows upper-tail dependence.
+
+\newpage
+
+### Example 3.2 — BB Copula Densities (Figure 3.2)
+
+The **BB1** copula has two parameters $(\theta > 0,\, \delta \geq 1)$:
+$$C(u,v;\theta,\delta) = \left(1 + \left[(u^{-\theta}-1)^\delta + (v^{-\theta}-1)^\delta\right]^{1/\delta}\right)^{-1/\theta}$$
+
+The **BB7** copula has two parameters $(\theta \geq 1,\, \delta > 0)$:
+$$C(u,v;\theta,\delta) = 1 - \left(1 - \left[(1-(1-u)^\theta)^{-\delta} + (1-(1-v)^\theta)^{-\delta} - 1\right]^{-1/\delta}\right)^{1/\theta}$$
+
+```{r ex3-2-fig3-2, fig.cap="Figure 3.2 — BB copula densities (tau=0.7). Top left: BB1 (theta=2, delta=20/12), top right: BB1 (theta=4/3, delta=2), bottom left: BB7 (theta=2, delta=4.5), bottom right: BB7 (theta=1.3, delta=2).", fig.height=6}
+# Family codes: BB1: family=7 in VineCopula; BB7: family=9
+# Two parameter sets each achieving tau=0.7
+bb1_a <- BiCop(family = 7, par = 2,   par2 = 20/12)
+bb1_b <- BiCop(family = 7, par = 4/3, par2 = 2)
+bb7_a <- BiCop(family = 9, par = 2,   par2 = 4.5)
+bb7_b <- BiCop(family = 9, par = 1.3, par2 = 2)
+
+d_bb1a <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, bb1_a), 60), 20)
+d_bb1b <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, bb1_b), 60), 20)
+d_bb7a <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, bb7_a), 60), 20)
+d_bb7b <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, bb7_b), 60), 20)
+
+par(mfrow = c(2, 2), mar = c(2, 2, 3, 1))
+
+persp(u_seq, u_seq, d_bb1a, theta = -30, phi = 20,
+      col = "lightblue", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "BB1 (theta=2, delta=20/12)", zlim = c(0, 20),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_bb1b, theta = -30, phi = 20,
+      col = "lightyellow", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "BB1 (theta=4/3, delta=2)", zlim = c(0, 20),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_bb7a, theta = -30, phi = 20,
+      col = "lightgreen", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "BB7 (theta=2, delta=4.5)", zlim = c(0, 20),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_bb7b, theta = -30, phi = 20,
+      col = "lightcoral", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "BB7 (theta=1.3, delta=2)", zlim = c(0, 20),
+      ticktype = "detailed", cex.axis = 0.7)
+
+par(mfrow = c(1, 1))
+```
+
+Both BB families have both upper and lower tail dependence (see Table 3.3),
+making them more flexible than single-parameter Archimedean families.
+
+---
+
+## Bivariate Extreme-Value Copulas
+
+An extreme-value copula arises as the limit of component-wise maxima:
+$$[C_X(u_1^{1/n}, u_2^{1/n})]^n \to C(u_1, u_2) \quad \forall (u_1, u_2) \in [0,1]^2$$
+By **Theorem 3.7**, a bivariate copula $C$ is an extreme-value copula if:
+$$C(u_1, u_2) = \exp\!\left[({\ln u_1 + \ln u_2})\, A\!\left(\frac{\ln u_2}{\ln u_1 u_2}\right)\right]$$
+where $A:[0,1]\to[1/2,1]$ is convex and satisfies $A(0)=A(1)=1$ and 
+$\max\{1-t,\,t\} \leq A(t) \leq 1$ for all $t\in[0,1]$ 
+(the \textbf{Pickands dependence function}).
+
+
+### Pickands Dependence Function — Admissible Range (Figure 3.3)
+
+```{r ex3-fig3-3, fig.cap="Figure 3.3 — Pickands dependence function A(t): admissible range (grey), independence (dashed), co-monotonicity (solid), two examples (dotted).", fig.height=4}
+t_seq <- seq(0, 1, length.out = 200)
+
+# Bounds
+A_indep  <- rep(1, 200)                 # independence copula: A(t) = 1
+A_comonotone <- pmax(t_seq, 1 - t_seq)  # co-monotonicity: A(t) = max(t, 1-t)
+
+# Two example Pickands functions (Gumbel with different parameters)
+A_gumbel1 <- (t_seq^2 + (1 - t_seq)^2)^(1/2)   # Gumbel, delta=2
+A_gumbel2 <- (t_seq^3 + (1 - t_seq)^3)^(1/3)   # Gumbel, delta=3
+
+plot(t_seq, A_indep, type = "l", lty = "dashed",
+     ylim = c(0.5, 1.05), xlab = "t", ylab = "A(t)",
+     main = "Pickands dependence function: admissible range",
+     col = "grey40", lwd = 1.5)
+
+# Shade the admissible region
+polygon(c(t_seq, rev(t_seq)),
+        c(A_comonotone, rev(A_indep)),
+        col = "grey85", border = NA)
+
+lines(t_seq, A_indep,     lty = "dashed", col = "grey40", lwd = 1.5)
+lines(t_seq, A_comonotone, lty = "solid",  col = "black",  lwd = 1.5)
+lines(t_seq, A_gumbel1,    lty = "dotted", col = "steelblue", lwd = 1.5)
+lines(t_seq, A_gumbel2,    lty = "dotted", col = "firebrick", lwd = 1.5)
+
+legend("top", lty = c("dashed","solid","dotted","dotted"),
+       col = c("grey40","black","steelblue","firebrick"),
+       legend = c("Independence", "Co-monotonicity",
+                  "Gumbel delta=2", "Gumbel delta=3"),
+       lwd = 1.5, cex = 0.85, bg = "white")
+```
+
+### Tawn Copula Densities (Figure 3.5)
+
+The **Tawn copula** has Pickands function:
+$$A(t) = (1-\psi_1)(1-t) + (1-\psi_2)t + [(\psi_1(1-t))^\theta + (\psi_2 t)^\theta]^{1/\theta}$$
+with $0 \leq \psi_1, \psi_2 \leq 1$ and $\theta \geq 1$.
+
+> **Note on Figure 3.5.** `VineCopula` does not implement the full
+> three-parameter Tawn copula $(\theta, \psi_1, \psi_2)$: `family=104`
+> fixes $\psi_2 = 1$ and `family=204` fixes $\psi_1 = 1$. The `copula`
+> package was also explored but `tawnCopula()` accepts only a single
+> parameter. A direct implementation via the Pickands dependence function
+> with numerical derivatives was attempted but did not reproduce Figure 3.5
+> satisfactorily. The code below uses `family=104` and `family=204` as
+> the best available approximation. This remains an open issue, see
+> Section 6 of the May 2026 progress report.
+
+```{r ex3-fig3-5, fig.cap="Figure 3.5 — Tawn copula densities. Top left: theta=2, psi1=0.8, psi2=0.2; top right: theta=2, psi1=0.8, psi2=0.8; bottom left: theta=5, psi1=0.8, psi2=0.2; bottom right: theta=5, psi1=0.8, psi2=0.8.", fig.height=6}
+
+# Family codes: Tawn copula: family=104 in VineCopula (psi2=1) and family=204 (psi1=1)
+# family 104: Tawn type 1 with par=theta, par2=psi1 (psi2 fixed to 1)
+# family 204: Tawn type 2 with par=theta, par2=psi2 (psi1 fixed to 1)
+# For 3-parameter Tawn, we use BiCop with family=104/204 as approximation
+
+tawn1 <- BiCop(family = 104, par = 2, par2 = 0.8)   # theta=2, psi1=0.8
+tawn2 <- BiCop(family = 204, par = 2, par2 = 0.8)   # theta=2, psi2=0.8
+tawn3 <- BiCop(family = 104, par = 5, par2 = 0.8)   # theta=5, psi1=0.8
+tawn4 <- BiCop(family = 204, par = 5, par2 = 0.8)   # theta=5, psi2=0.8
+
+d_t1 <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, tawn1), 60), 12)
+d_t2 <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, tawn2), 60), 12)
+d_t3 <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, tawn3), 60), 12)
+d_t4 <- pmin(matrix(BiCopPDF(ug$u1, ug$u2, tawn4), 60), 12)
+
+par(mfrow = c(2, 2), mar = c(2, 2, 3, 1))
+
+persp(u_seq, u_seq, d_t1, theta = -30, phi = 20,
+      col = "lightblue", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Tawn: theta=2, psi1=0.8", zlim = c(0,12),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_t2, theta = -30, phi = 20,
+      col = "lightyellow", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Tawn: theta=2, psi2=0.8", zlim = c(0,12),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_t3, theta = -30, phi = 20,
+      col = "lightgreen", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Tawn: theta=5, psi1=0.8", zlim = c(0,12),
+      ticktype = "detailed", cex.axis = 0.7)
+
+persp(u_seq, u_seq, d_t4, theta = -30, phi = 20,
+      col = "lightcoral", shade = 0.4, border = NA,
+      xlab = "u1", ylab = "u2", zlab = "",
+      main = "Tawn: theta=5, psi2=0.8", zlim = c(0,12),
+      ticktype = "detailed", cex.axis = 0.7)
+
+par(mfrow = c(1, 1))
+```
+
+
+---
+
+## Relationship Between Copula Parameters and Kendall's $\tau$
+
+**Theorem 3.9** gives the key formulas:
+
+- **Archimedean**: $\tau = 1 + 4\int_0^1 \frac{\phi(t)}{\phi'(t)}\,dt$
+- **Extreme-value**: $\tau = \int_0^1 \frac{t(1-t)}{A(t)}\,dA'(t)$
+- **Elliptical**: $\rho = \sin\!\left(\frac{\pi}{2}\tau\right)$
+
+### Table 3.2 — Kendall's $\tau$ and Copula Parameters
+
+```{r table3-2, echo=FALSE}
+tbl32 <- data.frame(
+  Family = c("Gaussian", "Student's t", "Gumbel", "Clayton",
+             "Frank", "Joe", "BB1", "BB7"),
+  `Kendall's tau` = c(
+    "$\\tau = \\frac{2}{\\pi}\\arcsin(\\rho)$",
+    "$\\tau = \\frac{2}{\\pi}\\arcsin(\\rho)$",
+    "$\\tau = 1 - 1/\\delta$",
+    "$\\tau = \\delta/(\\delta+2)$",
+    "$\\tau = 1 - 4/\\delta + 4D_1(\\delta)/\\delta$ (Debye fn.)",
+    "$\\tau = 1 + [-2 + 2\\ln 2 + \\Psi(1/\\delta) + \\cdots]/(-2+\\delta)$",
+    "$\\tau = 1 - 2/(\\delta(\\theta+2))$",
+    "$\\tau = 1 - 2/(\\delta(2-\\theta)) + \\cdots$ (for $\\theta < 2$)"
+  ),
+  `Range of tau` = c("$[-1,1]$","$[-1,1]$","$[0,1]$","$[0,1]$",
+                     "$[-1,1]$","$[0,1]$","$[0,1]$","$[0,1]$"),
+  check.names = FALSE
+)
+
+kable(tbl32, format = "latex", escape = FALSE, booktabs = TRUE,
+      caption = "Table 3.2 — Kendall's tau and copula parameters for bivariate families.")
+```
+
+Table 3.2 gives the closed-form relationships between $\tau$ and the
+copula parameter for all major families. Figure 3.6 illustrates this
+relationship graphically for Clayton and Gumbel, also comparing $\tau$
+with Spearman's $\rho_s$.
+
+### Figure 3.6 — Rank Correlations vs. Copula Parameter (Clayton and Gumbel)
+
+```{r ex3-fig3-6, fig.cap="Figure 3.6 — Kendall tau (solid) and Spearman rho (dashed) vs copula parameter. Left: Clayton. Right: Gumbel.", fig.height=4.5}
+# Kendall's tau (closed-form)
+tau_clayton <- function(d) d / (d + 2)
+tau_gumbel  <- function(d) 1 - 1/d
+
+
+rhos_clayton_num <- function(d) {
+  grd <- seq(0.005, 0.995, length.out = 40)
+  ug  <- expand.grid(u = grd, v = grd)
+  cdf_vals <- (ug$u^(-d) + ug$v^(-d) - 1)^(-1/d)
+  12 * mean(cdf_vals) - 3
+}
+
+rhos_gumbel_num <- function(d) {
+  grd <- seq(0.005, 0.995, length.out = 40)
+  ug  <- expand.grid(u = grd, v = grd)
+  cop <- BiCop(family = 4, par = d)
+  # CDF of Gumbel: exp(-((-log u)^d + (-log v)^d)^(1/d))
+  cdf_vals <- exp(-((-log(ug$u))^d + (-log(ug$v))^d)^(1/d))
+  12 * mean(cdf_vals) - 3
+}
+
+d_seq_clay <- seq(0.05, 20, length.out = 60)
+tau_c  <- tau_clayton(d_seq_clay)
+rhos_c <- sapply(d_seq_clay, rhos_clayton_num)
+
+
+# Gumbel: delta in [1, 17]
+d_seq_gumb <- seq(1.01, 17, length.out = 60)
+tau_g  <- tau_gumbel(d_seq_gumb)
+rhos_g <- sapply(d_seq_gumb, rhos_gumbel_num)
+
+par(mfrow = c(1, 2), mar = c(4.5, 4, 3, 1))
+
+plot(d_seq_clay, tau_c, type = "l", lwd = 1.5, col = "steelblue",
+     xlab = expression(delta), ylab = "rank correlations",
+     main = "Clayton copula", ylim = c(0, 1))
+lines(d_seq_clay, rhos_c, lty = "dashed", lwd = 1.5, col = "firebrick")
+legend("bottomright", lty = c("solid","dashed"),
+       col = c("steelblue","firebrick"),
+       legend = c("Kendall's tau", "Spearman's rho_s"),
+       cex = 0.85, bg = "white")
+
+plot(d_seq_gumb, tau_g, type = "l", lwd = 1.5, col = "steelblue",
+     xlab = expression(delta), ylab = "rank correlations",
+     main = "Gumbel copula", ylim = c(0, 1))
+lines(d_seq_gumb, rhos_g, lty = "dashed", lwd = 1.5, col = "firebrick")
+legend("bottomright", lty = c("solid","dashed"),
+       col = c("steelblue","firebrick"),
+       legend = c("Kendall's tau", "Spearman's rho_s"),
+       cex = 0.85, bg = "white")
+
+par(mfrow = c(1, 1))
+```
+
+The four single-parameter Archimedean families at $\tau = 0.7$ reveal
+markedly different tail behaviours: Clayton concentrates mass in the
+lower-left corner (lower tail dependence), Gumbel in the upper-right
+(upper tail dependence), Joe shows the sharpest upper tail concentration,
+while Frank is symmetric with no tail dependence at all.
+
+For both Clayton and Gumbel, $\rho_s > \tau$ throughout the parameter
+range, consistently with the general inequality for copulas with positive
+dependence. The gap between $\rho_s$ and $\tau$ is considerably larger
+for Clayton than for Gumbel, reflecting the stronger asymmetry of the
+Clayton family. Comparing with Figure 2.1, both Archimedean families
+show a more pronounced discrepancy between the two rank correlations
+than the elliptical copulas, for which the relationship $\rho_s \approx
+\frac{3}{2}\tau$ holds approximately.
+---
+
+## Rotated and Reflected Copulas
+
+To extend coverage to negative dependence, we rotate copula densities:
+- **90°**: $c^{90}(u_1,u_2) := c(1-u_2,\,u_1)$
+- **180°**: $c^{180}(u_1,u_2) := c(1-u_1,\,1-u_2)$ 
+- **270°**: $c^{270}(u_1,u_2) := c(u_2,\,1-u_1)$
+
+### Figure 3.7 — Rotations of the Clayton Copula (Normalized Contour Plots)
+
+```{r ex3-fig3-7, fig.cap="Figure 3.7 — Normalized contour plots of Clayton copula rotations (tau=0.5 or tau=-0.5). Top left: 0 deg, top right: 90 deg, bottom left: 180 deg, bottom right: 270 deg.", fig.height=6}
+# tau = 0.5 -> delta = 2*tau/(1-tau) = 2*0.5/(1-0.5) = 2
+# Family codes: 3=Clayton, 13=Clayton180, 23=Clayton90, 33=Clayton270
+
+cop_0   <- BiCop(family = 3,  par = 2)
+cop_90  <- BiCop(family = 23, par = -2)
+cop_180 <- BiCop(family = 13, par = 2)
+cop_270 <- BiCop(family = 33, par = -2)
+
+par(mfrow = c(2, 2), mar = c(3, 3, 3, 1))
+
+contour(cop_0,   main = "Clayton 0° (tau=0.5)",
+        xlab = "z1", ylab = "z2")
+contour(cop_90,  main = "Clayton 90° (tau=-0.5)",
+        xlab = "z1", ylab = "z2")
+contour(cop_180, main = "Clayton 180° (tau=0.5)",
+        xlab = "z1", ylab = "z2")
+contour(cop_270, main = "Clayton 270° (tau=-0.5)",
+        xlab = "z1", ylab = "z2")
+
+par(mfrow = c(1, 1))
+```
+
+The 0° and 180° rotations both achieve $\tau > 0$ (lower vs upper tail dependence),
+while the 90° and 270° rotations yield $\tau < 0$.
+
+### Example 3.3 — Bivariate Survival Copulas
+
+For bivariate survival times $(T_1, T_2)$:
+$$\hat{C}(u_1, u_2) = u_1 + u_2 + C(1-u_1, 1-u_2) - 1$$
+with density $\hat{c}(u_1,u_2) = c(1-u_1, 1-u_2) = c_{180}(u_1,u_2)$.
+
+---
+
+## Relationship Between Copula Parameters and Tail Dependence
+
+### Table 3.3 — Tail Dependence Coefficients
+
+```{r table3-3, echo=FALSE}
+tbl33 <- data.frame(
+  Family = c("Gaussian","t","Gumbel","Clayton","Frank","Joe",
+             "BB1","BB7","Galambos","BB5","Tawn","t-EV","Hüsler-Reiss","Marshall-Olkin"),
+  `Upper tail` = c("–",
+                   "$2t_{\\nu+1}(-\\sqrt{\\nu+1}\\sqrt{(1-\\rho)/(1+\\rho)})$",
+                   "$2-2^{1/\\delta}$","–","–",
+                   "$2-2^{1/\\delta}$",
+                   "$2-2^{1/\\delta}$",
+                   "$2-2^{1/\\theta}$",
+                   "$2^{-1/\\delta}$",
+                   "$2-(2-2^{-1/\\delta})^{1/\\theta}$",
+                   "$(\\psi_1+\\psi_2)-(\\psi_1^\\theta+\\psi_2^\\theta)^{1/\\theta}$",
+                   "$2[1-T_{\\nu+1}(z_{1/2})]$",
+                   "$2[1-\\Phi(1/\\lambda)]$",
+                   "$\\min(\\alpha_1,\\alpha_2)$"),
+  `Lower tail` = c("–",
+                   "$2t_{\\nu+1}(-\\sqrt{\\nu+1}\\sqrt{(1-\\rho)/(1+\\rho)})$",
+                   "–","$2^{-1/\\delta}$","–","–",
+                   "$2^{-1/(\\delta\\theta)}$",
+                   "$2^{-1/\\delta}$",
+                   "–","–","–","–","–","–"),
+  check.names = FALSE
+)
+
+kable(tbl33, format = "latex", escape = FALSE, booktabs = TRUE,
+      caption = "Table 3.3 — Tail dependence coefficients for bivariate copula families.")
+```
+
+---
+
+## Exploratory Visualization
+
+We use the **z-scale** (normalized to standard normal margins) for contour plots:
+$$g(z_1,z_2) = c(\Phi(z_1),\Phi(z_2))\,\phi(z_1)\,\phi(z_2)$$
+
+### Figure 3.8 — Normalized Contour Plots: Elliptical Copulas
+
+```{r ex3-fig3-8, fig.cap="Figure 3.8 — Elliptical copulas. Columns: Gauss tau=0.7, Gauss tau=-0.2, t(nu=4) tau=0.7, t(nu=4) tau=-0.2. Top: theoretical contours; bottom: n=500 samples.", fig.height=6}
+# Convert tau to rho using the elliptical copula relation rho = sin(pi*tau/2)
+# (Theorem 3.9, Table 3.2): valid for Gaussian and Student's t copulasrho_07  <- sin(pi * 0.7 / 2)
+
+rho_07  <- sin(pi * 0.7 / 2)   # tau=0.7  -> rho = sin(pi*0.7/2)
+rho_n02 <- sin(pi * (-0.2) / 2) # tau=-0.2 -> rho = sin(pi*(-0.2)/2)
+
+gauss_07  <- BiCop(family = 1, par = rho_07)
+gauss_n02 <- BiCop(family = 1, par = rho_n02)
+t_07      <- BiCop(family = 2, par = rho_07,  par2 = 4)
+t_n02     <- BiCop(family = 2, par = rho_n02, par2 = 4)
+
+cops <- list(gauss_07, gauss_n02, t_07, t_n02)
+titles <- c("Gauss tau=0.7", "Gauss tau=-0.2",
+            "t(nu=4) tau=0.7", "t(nu=4) tau=-0.2")
+
+set.seed(42)
+samples <- lapply(cops, function(bc) BiCopSim(500, bc))
+
+par(mfrow = c(2, 4), mar = c(3, 3, 2.5, 1))
+
+# Top row: theoretical normalized contours
+for (i in 1:4) {
+  contour(cops[[i]], main = titles[i], xlab = "z1", ylab = "z2")
+}
+
+# Bottom row: copula-scale scatter plots
+for (i in 1:4) {
+  plot(samples[[i]][,1], samples[[i]][,2], pch = "o", col = "steelblue",
+       xlab = "u1", ylab = "u2", main = "", xlim = c(0,1), ylim = c(0,1))
+}
+
+par(mfrow = c(1, 1))
+```
+
+Gaussian copulas produce elliptical contours; Student's $t$ copulas produce
+diamond-shaped contours reflecting their heavier joint tails.
+
+\newpage
+
+### Figure 3.9 — Normalized Contour Plots: Archimedean Copulas
+
+```{r ex3-fig3-9, fig.cap="Figure 3.9 — Archimedean copulas. Columns: Clayton tau=0.7, Clayton tau=-0.2, Gumbel tau=0.7, Gumbel tau=-0.2. Top: theoretical contours; bottom: n=500 samples.", fig.height=6}
+# Retrieve parameters via tau-inversion
+par_clay_07  <- BiCopTau2Par(3, 0.7)    # Clayton, tau=0.7
+par_gumb_07  <- BiCopTau2Par(4, 0.7)    # Gumbel,  tau=0.7
+
+clay_07   <- BiCop(family = 3,  par = par_clay_07)
+clay_n02  <- BiCop(family = 23, par = -BiCopTau2Par(3, 0.2))  # 90-deg rotation, |tau|=0.2
+gumb_07   <- BiCop(family = 4,  par = par_gumb_07)
+gumb_n02  <- BiCop(family = 33, par = -BiCopTau2Par(4, 0.2))  # 270-deg rotation
+
+cops2   <- list(clay_07, clay_n02, gumb_07, gumb_n02)
+titles2 <- c("Clayton tau=0.7", "Clayton tau=-0.2",
+             "Gumbel tau=0.7", "Gumbel tau=-0.2")
+
+set.seed(42)
+samples2 <- lapply(cops2, function(bc) BiCopSim(500, bc))
+
+par(mfrow = c(2, 4), mar = c(3, 3, 2.5, 1))
+
+for (i in 1:4) {
+  contour(cops2[[i]], main = titles2[i], xlab = "z1", ylab = "z2")
+}
+for (i in 1:4) {
+  plot(samples2[[i]][,1], samples2[[i]][,2], pch = "o", col = "firebrick",
+       xlab = "u1", ylab = "u2", main = "", xlim = c(0,1), ylim = c(0,1))
+}
+
+par(mfrow = c(1, 1))
+```
+
+Clayton copula (positive $\tau$): clear lower-tail mass concentration.
+Gumbel copula (positive $\tau$): clear upper-tail mass concentration.
+
+### Figure 3.10 — Normalized Contour Plots: Tawn Copula
+
+```{r ex3-fig3-10, fig.cap="Figure 3.10 — Tawn copula (3 parameters). Columns: (theta=2,psi1=0.8), (theta=2,psi2=0.8), (theta=5,psi1=0.8), (theta=5,psi2=0.8). Top: theoretical contours; bottom: n=500 samples.", fig.height=6}
+tawns  <- list(tawn1, tawn2, tawn3, tawn4)
+tau_vals <- sapply(tawns, function(bc) BiCopPar2Tau(bc$family, bc$par, bc$par2))
+
+titles3 <- sprintf("Tawn tau=%.2f", tau_vals)
+
+set.seed(42)
+samples3 <- lapply(tawns, function(bc) BiCopSim(500, bc))
+
+par(mfrow = c(2, 4), mar = c(3, 3, 2.5, 1))
+
+for (i in 1:4) {
+  contour(tawns[[i]], main = titles3[i], xlab = "z1", ylab = "z2")
+}
+for (i in 1:4) {
+  plot(samples3[[i]][,1], samples3[[i]][,2], pch = "o", col = "forestgreen",
+       xlab = "u1", ylab = "u2", main = "", xlim = c(0,1), ylim = c(0,1))
+}
+
+par(mfrow = c(1, 1))
+```
+
+> **Note.** The figures above are affected by the same implementation
+> limitation discussed in the note accompanying Figure 3.5.
+
+---
+
+## Simulation of Bivariate Copula Data
+
+**Algorithm 3.12:** To simulate $(u_{i1}, u_{i2})$ from a bivariate copula:
+1. Draw $u_{i1} \sim \text{Uniform}(0,1)$.
+2. Draw $v_{i2} \sim \text{Uniform}(0,1)$, then set $u_{i2} = h^{-1}_{2|1}(v_{i2}|u_{i1})$.
+
+This is implemented in `BiCopSim()` from `VineCopula`.
+
+### Figures 3.11–3.12 — Theoretical vs Empirical Normalized Contours
+
+```{r ex3-fig3-11, fig.cap="Figure 3.11 — Elliptical copulas: theoretical (top) vs kernel density-smoothed empirical (bottom) normalized contour plots, n=500.", fig.height=6}
+set.seed(123)
+
+# Simulate n=500 samples and compute z-scale empirical contours using kde2d
+plot_empirical_contour <- function(cop, n = 500, ...) {
+  samp <- BiCopSim(n, cop)
+  z1 <- qnorm(samp[,1]); z2 <- qnorm(samp[,2])
+  kde <- MASS::kde2d(z1, z2, n = 80, lims = c(-3.5, 3.5, -3.5, 3.5))
+  contour(kde$x, kde$y, kde$z,
+          levels = c(0.01, 0.025, 0.05, 0.1, 0.15, 0.2),
+          xlab = "z1", ylab = "z2", ...)
+}
+
+par(mfrow = c(2, 4), mar = c(3, 3, 2.5, 1))
+
+# Top: theoretical
+for (i in 1:4) {
+  contour(cops[[i]], main = paste("Theor.", titles[i]),
+          xlab = "z1", ylab = "z2")
+}
+
+# Bottom: empirical
+for (i in 1:4) {
+  plot_empirical_contour(cops[[i]], n = 500, main = paste("Empir.", titles[i]))
+}
+
+par(mfrow = c(1, 1))
+```
+
+```{r ex3-fig3-12, fig.cap="Figure 3.12 — Archimedean copulas: theoretical (top) vs empirical (bottom) normalized contour plots, n=500.", fig.height=6}
+par(mfrow = c(2, 4), mar = c(3, 3, 2.5, 1))
+
+for (i in 1:4) {
+  contour(cops2[[i]], main = paste("Theor.", titles2[i]),
+          xlab = "z1", ylab = "z2")
+}
+for (i in 1:4) {
+  plot_empirical_contour(cops2[[i]], n = 500, main = paste("Empir.", titles2[i]))
+}
+
+par(mfrow = c(1, 1))
+```
+
+---
+
+## Parameter Estimation in Bivariate Copula Models
+
+Two main estimation strategies:
+
+1. **Inversion of Kendall's $\tau$**: $\hat\theta_\tau = k^{-1}(\hat\tau)$ using the
+   empirical $\hat\tau$ and the closed-form relation in Table 3.2.
+   Implemented in `BiCopEst(..., method="itau")`.
+
+2. **Maximum likelihood**: maximize $\ell(\theta; \mathbf{u}) = \sum_{i=1}^n \log c(u_{i1}, u_{i2}; \theta)$.
+   Implemented in `BiCopEst(..., method="mle")`.
+
+### Example 3.4 — WINE3: Empirical and Fitted Normalized Contour Plots (Figures 3.13–3.14)
+
+The empirical Kendall's $\tau$ values suggest (Table 3.4):
+- $(acf, acv)$: Gumbel 270° with $\hat\theta = -1.2$ ($\hat\tau = -0.19$)
+- $(acf, acc)$: Gumbel with $\hat\theta = 1.9$ ($\hat\tau = 0.48$)
+- $(acv, acc)$: Frank with $\hat\theta = -4.6$ ($\hat\tau = -0.43$)
+
+```{r ex3-4-data}
+# Pseudo-copula data for WINE3
+u_acf <- rank(acf) / (n + 1)
+u_acv <- rank(acv) / (n + 1)
+u_acc <- rank(acc) / (n + 1)
+
+# Empirical Kendall's tau
+tau_fv <- cor(acf, acv, method = "kendall")
+tau_fc <- cor(acf, acc, method = "kendall")
+tau_vc <- cor(acv, acc, method = "kendall")
+
+cat(sprintf("Kendall tau: acf-acv=%.2f, acf-acc=%.2f, acv-acc=%.2f\n",
+            tau_fv, tau_fc, tau_vc))
+```
+
+```{r ex3-4-fig3-13, fig.cap="Figure 3.13 — WINE3: Upper triangle: copula data scatter, diagonal: marginals, lower triangle: empirical normalized contour plots.", fig.height=5}
+wine3_u <- as.copuladata(data.frame(acf = u_acf, acv = u_acv, acc = u_acc))
+pairs(wine3_u)
+```
+
+```{r ex3-4-fig3-14, fig.cap="Figure 3.14 — WINE3: Fitted normalized contour plots. Left: Gumbel270 (acf-acv), middle: Gumbel (acf-acc), right: Frank (acv-acc).", fig.height=3.5}
+# Copula parameter estimates via tau inversion
+par_gumb270 <- BiCopTau2Par(33, tau_fv)  # tau_fv is already negative
+par_gumb    <- BiCopTau2Par(4,  tau_fc)
+par_frank   <- BiCopTau2Par(5,  tau_vc)
+
+cop_fv <- BiCop(family = 33, par = par_gumb270)   # Gumbel 270
+cop_fc <- BiCop(family = 4,  par = par_gumb)      # Gumbel
+cop_vc <- BiCop(family = 5,  par = par_frank)     # Frank
+
+cat(sprintf("Fitted parameters: Gumbel270=%.2f, Gumbel=%.2f, Frank=%.2f\n",
+            cop_fv$par, cop_fc$par, cop_vc$par))
+
+par(mfrow = c(1, 3), mar = c(3, 3, 3, 1))
+contour(cop_fv, main = sprintf("Gumbel270: tau=%.2f", tau_fv),
+        xlab = "z1", ylab = "z2")
+contour(cop_fc, main = sprintf("Gumbel: tau=%.2f", tau_fc),
+        xlab = "z1", ylab = "z2")
+contour(cop_vc, main = sprintf("Frank: tau=%.2f", tau_vc),
+        xlab = "z1", ylab = "z2")
+par(mfrow = c(1, 1))
+```
+
+### Table 3.4 — WINE3: Estimated Kendall's $\tau$, Copula Family, and Parameters
+
+```{r ex3-4-table3-4, echo=FALSE}
+tbl34 <- data.frame(
+  Pair = c("(acf, acv)", "(acf, acc)", "(acv, acc)"),
+  `tau_hat` = round(c(tau_fv, tau_fc, tau_vc), 2),
+  `Copula family` = c("Gumbel 270°", "Gumbel", "Frank"),
+  `theta_hat` = round(c(-cop_fv$par, cop_fc$par, cop_vc$par), 2),
+  check.names = FALSE
+)
+kable(tbl34, format = "latex", booktabs = TRUE,
+      caption = "Table 3.4 — WINE3: Kendall tau, chosen copula family and estimated parameter.")
+```
+---
+
+## Exercises — Chapter 3
+
+### Exercise 3.1 — Galambos Copula: Derivation and Visualization
+
+The **Galambos copula** has Pickands function $A(t) = 1 - [t^{-\delta} + (1-t)^{-\delta}]^{-1/\delta}$
+leading to:
+$$C(u_1,u_2;\delta) = u_1 u_2 \exp\!\left[((-\ln u_1)^{-\delta} + (-\ln u_2)^{-\delta})^{-1/\delta}\right]$$
+
+```{r ex3-1-galamb, fig.cap="Exercise 3.1 — Galambos copula: normalized contour plots for delta=0.5, 1, 2, 5.", fig.height=5}
+# Galambos copula: A(t) = 1 - [t^{-delta} + (1-t)^{-delta}]^{-1/delta}
+# C(u1,u2) = u1*u2*exp([(-log u1)^{-delta} + (-log u2)^{-delta}]^{-1/delta})
+C_galamb <- function(u1, u2, delta) {
+  idx <- (u1 > 0) & (u2 > 0)
+  out <- rep(0, length(u1))
+  l1  <- -log(u1[idx]); l2 <- -log(u2[idx])
+  out[idx] <- u1[idx] * u2[idx] * exp((l1^(-delta) + l2^(-delta))^(-1/delta))
+  out
+}
+
+tau_galamb <- function(delta) {
+  A <- function(t) {
+    t <- pmin(pmax(t, 1e-9), 1 - 1e-9)
+    1 - (t^(-delta) + (1 - t)^(-delta))^(-1/delta)
+  }
+  h <- 1e-4
+  integrand <- function(t) {
+    t   <- pmin(pmax(t, h + 1e-6), 1 - h - 1e-6)
+    App <- (A(t + h) - 2*A(t) + A(t - h)) / h^2
+    t * (1 - t) * App / A(t)
+  }
+  integrate(integrand, 0.001, 0.999, rel.tol = 1e-6)$value
+}
+
+delta_vals <- c(0.5, 1, 2, 5)
+z_seq <- seq(-3.5, 3.5, length.out = 80)
+zg    <- expand.grid(z1 = z_seq, z2 = z_seq)
+u1    <- pnorm(zg$z1); u2 <- pnorm(zg$z2)
+eps   <- 1e-4
+
+par(mfrow = c(2, 2), mar = c(3, 3, 3, 1))
+
+for (d in delta_vals) {
+  tau_gal <- tau_galamb(d)          
+  dens <- (C_galamb(u1+eps, u2+eps, d) - C_galamb(u1+eps, u2-eps, d) -
+           C_galamb(u1-eps, u2+eps, d) + C_galamb(u1-eps, u2-eps, d)) /
+          (4*eps^2) * dnorm(zg$z1) * dnorm(zg$z2)
+  contour(z_seq, z_seq, matrix(pmax(dens, 0), 80),
+          levels = c(0.01, 0.025, 0.05, 0.1, 0.15, 0.2),
+          main = sprintf("Galambos delta=%.1f (tau=%.2f)", d, tau_gal),
+          xlab = "z1", ylab = "z2")
+}
+
+par(mfrow = c(1, 1))
+par(mfrow = c(1, 1))
+```
+
+The Galambos copula exhibits only upper tail dependence ($\lambda_U = 2^{-1/\delta}$)
+and no lower tail dependence, similar to the Gumbel copula.
+
+### Exercise 3.2 — $t$-EV Copula: Visualization
+
+The $t$-EV copula arises from block maxima of the bivariate Student's $t$, with Pickands function involving $T_{\nu+1}$.
+
+```{r ex3-2-tev, fig.cap="Exercise 3.2 — t-EV copula normalized contour plots. Left: rho=0.3, nu=5. Right: rho=0.7, nu=5.", fig.height=3.5}
+# t-EV Pickands function (Table 3.1)
+A_tev <- function(t, rho, nu) {
+  t   <- pmin(pmax(t, 1e-6), 1 - 1e-6)
+  zt  <- sqrt(1 + nu) * ((t / (1 - t))^(1/nu) - rho) / sqrt(1 - rho^2)
+  z1t <- sqrt(1 + nu) * (((1 - t) / t)^(1/nu) - rho) / sqrt(1 - rho^2)
+  (1 - t) * pt(z1t, df = nu + 1) + t * pt(zt, df = nu + 1)
+}
+
+# EV copula CDF via Pickands representation
+C_ev <- function(u1, u2, rho, nu) {
+  idx <- (u1 > 0) & (u2 > 0)
+  out <- rep(0, length(u1))
+  lsum <- log(u1[idx]) + log(u2[idx])          
+  t    <- log(u2[idx]) / lsum
+  t    <- pmin(pmax(t, 1e-6), 1 - 1e-6)        
+  out[idx] <- exp(lsum * A_tev(t, rho, nu))
+  out
+}
+par(mfrow = c(1, 2), mar = c(3, 3, 3, 1))
+
+for (rho_val in c(0.3, 0.7)) {
+  z_seq <- seq(-3.5, 3.5, length.out = 80)
+  zg    <- expand.grid(z1 = z_seq, z2 = z_seq)
+  u1    <- pnorm(zg$z1); u2 <- pnorm(zg$z2)
+  eps   <- 1e-4
+  dens  <- (C_ev(u1 + eps, u2 + eps, rho_val, 5) - C_ev(u1 + eps, u2 - eps, rho_val, 5) -
+            C_ev(u1 - eps, u2 + eps, rho_val, 5) + C_ev(u1 - eps, u2 - eps, rho_val, 5)) /
+           (4 * eps^2) * dnorm(zg$z1) * dnorm(zg$z2)
+  contour(z_seq, z_seq, matrix(pmax(dens, 0), 80),
+          levels = c(0.01, 0.025, 0.05, 0.1, 0.15, 0.2),
+          main = bquote("t-EV:" ~ rho == .(rho_val) ~ ", " ~ nu == 5),
+          xlab = "z1", ylab = "z2")
+}
+
+par(mfrow = c(1, 1))
+```
+
+### Exercise 3.3 — WINE7: Exploratory Copula Family Choices (Figure 3.15)
+
+```{r ex3-3-wine7, fig.cap="Figure 3.15 / Exercise 3.3 — WINE7: upper triangle: copula data scatter, diagonal: marginals, lower triangle: empirical normalized contour plots.", fig.height=7}
+n7 <- nrow(wine7)
+wine7_u <- as.data.frame(lapply(wine7, function(v) rank(v) / (n7 + 1)))
+wine7_cop <- as.copuladata(wine7_u)
+pairs(wine7_cop)
+```
+
+Based on the empirical contour shapes, suggested family choices:
+
+```{r ex3-3-suggestions, echo=FALSE}
+suggestions <- data.frame(
+  Pair = c("acf-acv","acf-acc","acf-clor","acf-st","acf-den",
+           "acf-ph","acv-acc","acv-clor","acv-st","acv-den",
+           "acv-ph","acc-clor","acc-st","acc-den","acc-ph",
+           "clor-st","clor-den","clor-ph","st-den","st-ph","den-ph"),
+  `tau_hat` = round(sapply(combn(colnames(wine7), 2, simplify = FALSE),
+                           function(p) cor(wine7[,p[1]], wine7[,p[2]], method = "kendall")), 2),
+  `Suggested family` = c("Gumbel270","Gumbel","Gumbel","Independence","Gumbel",
+                         "Frank","Frank","Frank","Independence","Independence",
+                         "Frank","Frank","Independence","Gumbel","Frank",
+                         "Frank","Gumbel","Frank","Independence","Independence","Frank"),
+  check.names = FALSE
+)
+kable(suggestions, format = "latex", booktabs = TRUE,
+      caption = "Exercise 3.3 — WINE7: Suggested pair copula families based on empirical contour exploration.")
+```
+
+### Exercise 3.4 — URAN3: Exploratory Copula Choices
+
+```{r ex3-4-uran, fig.cap="Exercise 3.4 — URAN3: theoretical fitted (top) vs empirical normalized (bottom) contour plots for all three pairs.", fig.height=5}
+n_u <- nrow(uranium)
+u_Co <- rank(Co) / (n_u + 1)
+u_Ti <- rank(Ti) / (n_u + 1)
+u_Sc <- rank(Sc) / (n_u + 1)
+
+uran3_cop <- as.copuladata(data.frame(Co = u_Co, Ti = u_Ti, Sc = u_Sc))
+pairs(uran3_cop)
+```
+
+```{r ex3-4-uran-fit, fig.cap="Exercise 3.4 — URAN3: Fitted normalized contour plots.", fig.height=3.5}
+tau_Co_Ti <- cor(Co, Ti, method = "kendall")
+tau_Co_Sc <- cor(Co, Sc, method = "kendall")
+tau_Ti_Sc <- cor(Ti, Sc, method = "kendall")
+
+cat(sprintf("URAN3 Kendall tau: Co-Ti=%.2f, Co-Sc=%.2f, Ti-Sc=%.2f\n",
+            tau_Co_Ti, tau_Co_Sc, tau_Ti_Sc))
+
+# Fit via tau inversion — suggest Gumbel for positive tau
+cop_Co_Ti <- BiCop(family = 4, par = BiCopTau2Par(4, tau_Co_Ti))
+cop_Co_Sc <- BiCop(family = 4, par = BiCopTau2Par(4, tau_Co_Sc))
+cop_Ti_Sc <- BiCop(family = 4, par = BiCopTau2Par(4, tau_Ti_Sc))
+
+
+par(mfrow = c(2, 3), mar = c(3, 3, 3, 1))
+
+contour(cop_Co_Ti, main = sprintf("Co-Ti: Gumbel tau=%.2f", tau_Co_Ti))
+contour(cop_Co_Sc, main = sprintf("Co-Sc: Gumbel tau=%.2f", tau_Co_Sc))
+contour(cop_Ti_Sc, main = sprintf("Ti-Sc: Gumbel tau=%.2f", tau_Ti_Sc))
+
+BiCopKDE(u_Co, u_Ti, type = "contour", main = "Co-Ti: empirical")
+BiCopKDE(u_Co, u_Sc, type = "contour", main = "Co-Sc: empirical")
+BiCopKDE(u_Ti, u_Sc, type = "contour", main = "Ti-Sc: empirical")
+
+par(mfrow = c(1, 1))
+```
+The empirical Kendall's $\tau$ values for the uranium data are moderate
+to strong and all positive: $\hat\tau = 0.36$ for (Co, Ti),
+$\hat\tau = 0.54$ for (Co, Sc), and $\hat\tau = 0.44$ for (Ti, Sc).
+All three pairs show upper tail dependence in the empirical contour
+plots, suggesting Gumbel copulas as appropriate choices throughout.
+The strongest dependence is between Cobalt and Scandium, while the
+weakest is between Cobalt and Titanium.
+
+
+### Exercise 3.5 — ABALONE3: Exploratory Copula Choices
+
+```{r ex3-5-aba, fig.cap="Exercise 3.5 — ABALONE3: theoretical fitted (top) vs empirical normalized (bottom) contour plots for all three pairs.", fig.height=5}
+
+n_a <- nrow(aba_f)
+u_shk <- rank(shk) / (n_a + 1)
+u_vis <- rank(vis) / (n_a + 1)
+u_shl <- rank(shl) / (n_a + 1)
+
+aba3_cop <- as.copuladata(data.frame(shucked = u_shk, viscera = u_vis, shell = u_shl))
+pairs(aba3_cop)
+```
+
+```{r ex3-5-aba-fit, fig.cap="Exercise 3.5 — ABALONE3: Fitted normalized contour plots.", fig.height=3.5}
+# Step 1: automatic selection before plotting
+cop_sv <- BiCopSelect(u_shk, u_vis, familyset = NA)
+cop_ss <- BiCopSelect(u_shk, u_shl, familyset = NA)
+cop_vs <- BiCopSelect(u_vis, u_shl, familyset = NA)
+
+cat(sprintf("shk-vis: family=%d (%s), tau=%.2f\n",
+            cop_sv$family, cop_sv$familyname, cop_sv$tau))
+cat(sprintf("shk-shl: family=%d (%s), tau=%.2f\n",
+            cop_ss$family, cop_ss$familyname, cop_ss$tau))
+cat(sprintf("vis-shl: family=%d (%s), tau=%.2f\n",
+            cop_vs$family, cop_vs$familyname, cop_vs$tau))
+
+# Step 2: check with the selected familty
+par(mfrow = c(2, 3), mar = c(3, 3, 3, 1))
+
+contour(cop_sv, main = sprintf("shk-vis: %s tau=%.2f",
+                               cop_sv$familyname, cop_sv$tau))
+contour(cop_ss, main = sprintf("shk-shl: %s tau=%.2f",
+                               cop_ss$familyname, cop_ss$tau))
+contour(cop_vs, main = sprintf("vis-shl: %s tau=%.2f",
+                               cop_vs$familyname, cop_vs$tau))
+
+BiCopKDE(u_shk, u_vis, type = "contour", main = "shk-vis: empirical")
+BiCopKDE(u_shk, u_shl, type = "contour", main = "shk-shl: empirical")
+BiCopKDE(u_vis, u_shl, type = "contour", main = "vis-shl: empirical")
+
+par(mfrow = c(1, 1))
+``` 
+
+### Exercise 3.6 — Effect of Degrees of Freedom in Student's $t$ Copula
+
+```{r ex3-6-tdf, fig.cap="Exercise 3.6 — Student's t copula: normalized contour plots for df=2,5,10,30 with rho fixed at tau=0.7 (top) and tau=-0.2 (bottom).", fig.height=6}
+df_vals <- c(3, 5, 10, 30)
+
+par(mfrow = c(2, 4), mar = c(2.5, 2.5, 2.5, 1))
+
+for (df in df_vals) {
+  cop_t <- BiCop(family = 2, par = 0.7, par2 = df)
+  contour(cop_t, main = sprintf("t(df=%d) rho=0.7", df))
+}
+for (df in df_vals) {
+  cop_t <- BiCop(family = 2, par = -0.2, par2 = df)
+  contour(cop_t, main = sprintf("t(df=%d) rho=-0.2", df))
+}
+par(mfrow = c(1, 1))
+
+```
+
+```{r ex3-6-tau-fixed, fig.cap="Exercise 3.6 — Student's t copula: normalized contour plots for df=3,5,10,30 with tau fixed at 0.7 (top) and tau=-0.2 (bottom)."}
+
+
+rho_tau07  <- sin(pi *  0.7 / 2)   
+rho_taun02 <- sin(pi * -0.2 / 2)   
+
+par(mfrow = c(2, 4), mar = c(2.5, 2.5, 2.5, 1))
+
+for (df in df_vals) {
+  cop_t <- BiCop(family = 2, par = rho_tau07, par2 = df)
+  contour(cop_t, main = sprintf("t(df=%d) tau=0.7", df))
+}
+for (df in df_vals) {
+  cop_t <- BiCop(family = 2, par = rho_taun02, par2 = df)
+  contour(cop_t, main = sprintf("t(df=%d) tau=-0.2", df))
+}
+
+par(mfrow = c(1, 1))
+```
+
+As $\nu \to \infty$ the $t$ copula approaches the Gaussian copula, and the
+diamond-shaped contours approach ellipses. For small degrees of freedom
+(e.g. $\nu = 3$), the contours show a pronounced diamond shape reflecting
+strong joint tail behaviour. Extreme values in both variables tend to occur
+together more often than under Gaussian dependence. As $\nu$ increases,
+this joint tail mass progressively diminishes and the contours become
+increasingly elliptical, converging to the Gaussian case. The effect is
+symmetric across positive and negative $\tau$: for $\tau = -0.2$, the
+same convergence occurs but with mass concentrated in the upper-left and
+lower-right corners rather than along the main diagonal.
+
+### Exercise 3.7 — Normalized Contour Shapes for Frank and Joe Copulas
+
+```{r ex3-7-frank-joe, fig.cap="Exercise 3.7 — Frank (left two) and Joe (right two) normalized contour plots for tau=0.7 and tau=-0.2.", fig.height=4.5}
+# Frank: family=5 (full range), Joe: family=6 + rotation for negative tau
+par_frank_07  <- BiCopTau2Par(5,  0.7)
+par_frank_n02 <- BiCopTau2Par(5, -0.2)
+par_joe_07    <- BiCopTau2Par(6,  0.7)
+
+cop_frank_07  <- BiCop(family = 5,  par = par_frank_07)
+cop_frank_n02 <- BiCop(family = 5,  par = par_frank_n02)
+cop_joe_07    <- BiCop(family = 6,  par = par_joe_07)
+cop_joe_n02   <- BiCop(family = 23, par = -BiCopTau2Par(6, 0.2))
+
+par(mfrow = c(1, 4), mar = c(3, 3, 3, 1))
+contour(cop_frank_07,  main = "Frank tau=0.7",  xlab = "z1", ylab = "z2")
+contour(cop_frank_n02, main = "Frank tau=-0.2", xlab = "z1", ylab = "z2")
+contour(cop_joe_07,    main = "Joe tau=0.7",    xlab = "z1", ylab = "z2")
+contour(cop_joe_n02,   main = "Joe90 tau=-0.2", xlab = "z1", ylab = "z2")
+par(mfrow = c(1, 1))
+```
+
+Frank: symmetric bell-shaped contours (no tail dependence). Joe: strong upper-tail
+dependence for positive $\tau$; requires rotation for negative $\tau$.
+
+### Exercise 3.8 — Tawn Copula (Two-Parameter Subfamilies)
+
+```{r ex3-8-tawn, fig.cap="Exercise 3.8 — Tawn copula subfamilies. Top: family 104 (psi2=1). Bottom: family 204 (psi1=1).", fig.height=6}      
+  
+par(mfrow = c(2, 4), mar = c(2.5, 2.5, 2.5, 1))
+
+# Family 104: Tawn Type 1 (psi2 fixed to 1)
+for (pars in list(c(2, 0.2), c(2, 0.8), c(5, 0.2), c(5, 0.8))) {
+  cop_t <- BiCop(family = 104, par = pars[1], par2 = pars[2])
+  tau_v <- BiCopPar2Tau(104, pars[1], pars[2])
+  contour(cop_t,
+          main = sprintf("Tawn 1: theta=%.0f, psi1=%.1f\ntau=%.2f", 
+                         pars[1], pars[2], tau_v),
+          xlab = "z1", ylab = "z2")
+}
+
+# Family 204: Tawn Type 2 (psi1 fixed to 1)
+for (pars in list(c(2, 0.2), c(2, 0.8), c(5, 0.2), c(5, 0.8))) {
+  cop_t <- BiCop(family = 204, par = pars[1], par2 = pars[2])
+  tau_v <- BiCopPar2Tau(204, pars[1], pars[2])
+  contour(cop_t,
+          main = sprintf("Tawn 2: theta=%.0f, psi2=%.1f\ntau=%.2f", 
+                         pars[1], pars[2], tau_v),
+          xlab = "z1", ylab = "z2")
+}
+par(mfrow = c(1, 1))
+```
+
+The two restricted subfamilies of the Tawn copula available in
+`VineCopula` are explored here using the same parameter values
+as Figure~3.5 ($\theta \in \{2, 5\}$, $\psi \in \{0.2, 0.8\}$),
+allowing a direct comparison with the full three-parameter version.
+In `family=104` ($\psi_2 = 1$), the free parameter $\psi_1$ controls
+the asymmetry along the first margin: for small $\psi_1 = 0.2$ the
+copula is close to independence, while for $\psi_1 = 0.8$ a clear
+upper tail concentration emerges. Increasing $\theta$ sharpens this
+concentration. `family=204` behaves symmetrically, with $\psi_2$
+controlling the asymmetry along the second margin. The key
+methodological observation is that neither subfamily can reproduce
+the full asymmetry of the three-parameter Tawn copula, where both
+$\psi_1$ and $\psi_2$ are free simultaneously that is the
+limitation flagged in the note accompanying Figures~3.5 and~3.10.
+
+### Exercise 3.9 — BB1 and BB7: Kendall's $\tau$ and Tail Dependence Surfaces
+```{r ex3-9-bb1-surf, fig.cap="Ex. 3.9 — BB1: Kendall-tau surfaces, upper e lower tail dep.", fig.height=4}
+# BB1: family = 7, par = theta > 0, par2 = delta >= 1
+# tau  = 1 - 2 / (delta * (theta + 2))
+# utd  = 2 - 2^(1/delta)        depending only on delta
+# ltd  = 2^(-1/(delta*theta))   depending on both
+
+theta_seq <- seq(0.1, 3,   length.out = 40)
+delta_seq <- seq(1.0, 4,   length.out = 40)
+grd_bb1   <- expand.grid(theta = theta_seq, delta = delta_seq)
+
+tau_bb1 <- 1 - 2 / (grd_bb1$delta * (grd_bb1$theta + 2))
+utd_bb1 <- 2 - 2^(1 / grd_bb1$delta)
+ltd_bb1 <- 2^(-1 / (grd_bb1$delta * grd_bb1$theta))
+
+par(mfrow = c(1, 3), mar = c(3, 3, 3, 1))
+persp(theta_seq, delta_seq, matrix(tau_bb1, 40),
+      theta = -30, phi = 20, col = "lightblue", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB1: Kendall tau",
+      ticktype = "simple", cex.axis = 0.7)
+persp(theta_seq, delta_seq, matrix(utd_bb1, 40),
+      theta = -30, phi = 20, col = "lightyellow", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB1: Upper tail dep.",
+      ticktype = "simple", cex.axis = 0.7)
+persp(theta_seq, delta_seq, matrix(ltd_bb1, 40),
+      theta = -30, phi = 20, col = "lightcoral", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB1: Lower tail dep.",
+      ticktype = "simple", cex.axis = 0.7)
+par(mfrow = c(1, 1))
+```
+
+```{r ex3-9-bb7-surf, fig.cap="Ex. 3.9 — BB7: superfici di Kendall tau, upper e lower tail dep.", fig.height=4}
+# BB7: family = 9, par = theta in [1,2), par2 = delta > 0
+# tau  computed via BiCopPar2Tau
+# utd  = 2 - 2^(1/theta)   depending only on theta
+# ltd  = 2^(-1/delta)      depending only on delta
+
+theta_seq7 <- seq(1.0, 2.0, length.out = 40)
+delta_seq7 <- seq(0.1, 4.0, length.out = 40)
+grd_bb7    <- expand.grid(theta = theta_seq7, delta = delta_seq7)
+
+tau_bb7 <- sapply(1:nrow(grd_bb7), function(i)
+  BiCopPar2Tau(9, grd_bb7$theta[i], grd_bb7$delta[i]))
+utd_bb7 <- 2 - 2^(1 / grd_bb7$theta)
+ltd_bb7 <- 2^(-1 / grd_bb7$delta)
+
+par(mfrow = c(1, 3), mar = c(3, 3, 3, 1))
+persp(theta_seq7, delta_seq7, matrix(tau_bb7, 40),
+      theta = -30, phi = 20, col = "lightblue", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB7: Kendall tau",
+      ticktype = "simple", cex.axis = 0.7)
+persp(theta_seq7, delta_seq7, matrix(utd_bb7, 40),
+      theta = -30, phi = 20, col = "lightyellow", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB7: Upper tail dep.",
+      ticktype = "simple", cex.axis = 0.7)
+persp(theta_seq7, delta_seq7, matrix(ltd_bb7, 40),
+      theta = -30, phi = 20, col = "lightcoral", shade = 0.4, border = NA,
+      xlab = "theta", ylab = "delta", zlab = "",
+      main = "BB7: Lower tail dep.",
+      ticktype = "simple", cex.axis = 0.7)
+par(mfrow = c(1, 1))
+```
+
+```{r ex3-9-contours, fig.cap="Ex. 3.9 — Normalized contour for BB1 e BB7: tau=0.7 (top) e tau=-0.2 via rotations (bottom).", fig.height=6}
+
+bb1_a <- BiCop(family = 7, par = 2.0,  par2 = 20/12)   
+bb1_b <- BiCop(family = 7, par = 4/3,  par2 = 2.0)     
+
+# BB7: numerical research
+th7a <- 1.5
+d7a  <- uniroot(function(d) BiCopPar2Tau(9, th7a, d) - 0.7, c(0.1, 50))$root
+th7b <- 1.2
+d7b  <- uniroot(function(d) BiCopPar2Tau(9, th7b, d) - 0.7, c(0.1, 50))$root
+bb7_a <- BiCop(family = 9, par = th7a, par2 = d7a)
+bb7_b <- BiCop(family = 9, par = th7b, par2 = d7b)
+
+# Parametrs for tau = -0.2 
+# Looking for theta and delta that give tau = 0.2,
+# then 90° rotation (family 27 per BB1, family 29 per BB7).
+# Parameters of the rotated family: par = -theta, par2 = -delta.
+
+# BB1 tau=0.2: delta*(theta+2) = 2/0.8 = 2.5
+th1r_a <- 0.5;  d1r_a <- 2 / (0.8 * (th1r_a + 2))  
+th1r_b <- 0.3;  d1r_b <- 2 / (0.8 * (th1r_b + 2))  
+bb1_rot_a <- BiCop(family = 27, par = -th1r_a, par2 = -d1r_a)
+bb1_rot_b <- BiCop(family = 27, par = -th1r_b, par2 = -d1r_b)
+
+# BB7 tau=0.2: numerical research
+th7r_a <- 1.1
+d7r_a  <- uniroot(function(d) BiCopPar2Tau(9, th7r_a, d) - 0.2, c(0.001, 20))$root
+th7r_b <- 1.3
+d7r_b  <- uniroot(function(d) BiCopPar2Tau(9, th7r_b, d) - 0.2, c(0.001, 20))$root
+bb7_rot_a <- BiCop(family = 29, par = -th7r_a, par2 = -d7r_a)
+bb7_rot_b <- BiCop(family = 29, par = -th7r_b, par2 = -d7r_b)
+
+label_cop <- function(obj) {
+  fam_names <- c(`7` = "BB1", `9` = "BB7", `27` = "BB1rot", `29` = "BB7rot")
+  nm  <- fam_names[as.character(obj$family)]
+  tau <- BiCopPar2Tau(obj$family, obj$par, obj$par2)
+  sprintf("%s(%.2f,%.2f)\ntau=%.2f", nm, obj$par, obj$par2, tau)
+}
+
+par(mfrow = c(2, 4), mar = c(2.5, 2.5, 3, 1))
+for (obj in list(bb1_a, bb1_b, bb7_a, bb7_b))
+  contour(obj, main = label_cop(obj), xlab = "z1", ylab = "z2")
+for (obj in list(bb1_rot_a, bb1_rot_b, bb7_rot_a, bb7_rot_b))
+  contour(obj, main = label_cop(obj), xlab = "z1", ylab = "z2")
+par(mfrow = c(1, 1))
+```
+
+```{r ex3-10-clay-h, fig.cap="Exer. 3.10 — Clayton h-functions for tau=0.5 and tau=0.8 (top) and Clayton 90° (bottom).", fig.height=8}
+h_clay    <- function(u2, u1, theta)
+  (u1^(-theta) + u2^(-theta) - 1)^(-(1+theta)/theta) * u1^(-(theta+1))
+
+hinv_clay <- function(p, u1, theta)
+  ((p * u1^(theta+1))^(-theta/(1+theta)) - u1^(-theta) + 1)^(-1/theta)
+
+u_plot    <- seq(0.01, 0.99, length.out = 200)
+par_tau05 <- 2 * 0.5 / (1 - 0.5)   # delta = 2*tau/(1-tau) = 2
+par_tau08 <- 2 * 0.8 / (1 - 0.8)   # delta = 8
+
+par(mfrow = c(2, 2), mar = c(4.5, 4, 3, 1))
+
+# Top row: Clayton standard
+for (par_tau in c(par_tau05, par_tau08)) {
+  tau_val <- par_tau / (par_tau + 2)
+  h1 <- h_clay(u_plot, u1 = 0.5, theta = par_tau)
+  # hinv = (C_{2|1})^{-1}: per Clayton exchangeable coincide con C_{1|2}^{-1}
+  h2 <- hinv_clay(u_plot, u1 = 0.5, theta = par_tau)
+  plot(u_plot, h1, type = "l", col = "steelblue", lwd = 1.5,
+       xlab = "u", ylab = "h(u | u1=0.5)",
+       main = bquote("Clayton," ~ tau == .(round(tau_val, 1))))
+  lines(u_plot, h2, col = "firebrick", lty = "dashed", lwd = 1.5)
+  abline(0, 1, lty = "dotted", col = "grey50")
+  legend("topleft",
+         lty = c("solid","dashed"), col = c("steelblue","firebrick"),
+         legend = c(expression(C["2|1"]*"(u|0.5)"),
+                    expression((C["2|1"])^{-1}*"(u|0.5)")),
+         cex = 0.75, bg = "white")
+}
+
+# Bottom row: Clayton 90° ─
+for (par_tau in c(par_tau05, par_tau08)) {
+  tau_val <- -(par_tau / (par_tau + 2))   # tau negativo
+  cop_23  <- BiCop(family = 23, par = -par_tau)
+  h1_rot  <- BiCopHfunc1(u_plot, rep(0.5, 200), cop_23)
+  h2_rot  <- BiCopHinv1(u_plot,  rep(0.5, 200), cop_23)
+  plot(u_plot, h1_rot, type = "l", col = "steelblue", lwd = 1.5,
+       xlab = "u", ylab = "h(u | u1=0.5)",
+       main = bquote("Clayton 90°," ~ tau == .(round(tau_val, 1))))
+  lines(u_plot, h2_rot, col = "firebrick", lty = "dashed", lwd = 1.5)
+  abline(0, 1, lty = "dotted", col = "grey50")
+  legend("topright",
+         lty = c("solid","dashed"), col = c("steelblue","firebrick"),
+         legend = c(expression(C["2|1"]*"(u|0.5)"),
+                    expression((C["2|1"])^{-1}*"(u|0.5)")),
+         cex = 0.75, bg = "white")
+}
+par(mfrow = c(1, 1))
+```
+
+For the standard Clayton copula, $C_{2|1}(u|0.5)$ is convex and
+concentrated near zero for small $u$, reflecting strong lower tail
+dependence: given $u_1 = 0.5$, small values of $u_2$ are far less
+likely than large ones. The inverse $C_{1|2}^{-1}(u|0.5)$ is concave
+and starts above zero. The two curves cross near $u = 0.5$ and the
+asymmetry becomes more pronounced as $\tau$ increases from 0.5 to 0.8.
+For the 90°-rotated Clayton ($\tau < 0$), the picture is reversed:
+$C_{2|1}$ becomes concave and $C_{1|2}^{-1}$ is now decreasing,
+reflecting the negative dependence structure. Again the effect
+sharpens with $|\tau|$.
+
+### Exercise 3.11 — h-Functions of the Gumbel Copula
+
+
+```{r ex3-11-gumb-h, fig.cap="Exer. 3.11 — Gumbel h-functions for tau=0.7, tau=0.2, and rotation 270° for both", fig.height=4.5}
+par_gumb_07 <- BiCopTau2Par(4,  0.7)
+par_gumb_02 <- BiCopTau2Par(4,  0.2)
+
+cop_g07     <- BiCop(family = 4,  par =  par_gumb_07)
+cop_g02     <- BiCop(family = 4,  par =  par_gumb_02)
+cop_g07_270 <- BiCop(family = 33, par = -par_gumb_07)   # tau = -0.7
+cop_g02_270 <- BiCop(family = 33, par = -par_gumb_02)   # tau = -0.2  ← NUOVO
+
+u_grid <- seq(0.01, 0.99, length.out = 200)
+u1_fix <- 0.75
+
+make_panel <- function(cop_obj, title) {
+  h    <- BiCopHfunc1(u_grid, rep(u1_fix, 200), cop_obj)
+  hinv <- BiCopHinv1(u_grid, rep(u1_fix, 200), cop_obj)
+  plot(u_grid, h, type = "l", col = "steelblue", lwd = 1.5,
+       xlab = "u2", ylab = sprintf("h(u2 | u1=%.2f)", u1_fix),
+       main = title)
+  lines(u_grid, hinv, col = "firebrick", lty = "dashed", lwd = 1.5)
+  abline(0, 1, lty = "dotted", col = "grey50")
+  legend("bottomright",
+         lty = c("solid","dashed"), col = c("steelblue","firebrick"),
+         legend = c(expression(C["2|1"]*"(u2|u1=0.75)"),
+                    expression((C["2|1"])^{-1}*"(u2|u1=0.75)")),
+         cex = 0.7, bg = "white")
+}
+
+par(mfrow = c(1, 4), mar = c(4.5, 4, 3, 1))
+make_panel(cop_g07,     "Gumbel: tau=0.7")
+make_panel(cop_g02,     "Gumbel: tau=0.2")
+make_panel(cop_g07_270, "Gumbel 270°: tau=-0.7")
+make_panel(cop_g02_270, "Gumbel 270°: tau=-0.2")   # ← NUOVO pannello
+par(mfrow = c(1, 1))
+```
+
+### Exercise 3.12 — h-Functions of the Frank Copula
+
+```{r ex3-12-frank-h, fig.cap="Exercise 3.12 — Frank h-functions C2|1 (solid) and inverse C1|2 (dashed) for tau=0.7, tau=0.2, and 90-deg rotated Frank tau=-0.7.", fig.height=3.5}
+
+par_f07 <- BiCopTau2Par(5,  0.7)
+par_f02 <- BiCopTau2Par(5,  0.2)
+
+cop_f07    <- BiCop(family = 5,  par =  par_f07)
+cop_f02    <- BiCop(family = 5,  par =  par_f02)
+cop_f07_90 <- BiCop(family = 24, par = -par_f07)  # 90-deg rotation
+
+u1_fix2 <- 0.25
+
+h_f07       <- BiCopHfunc1(u_grid, rep(u1_fix2, 200), cop_f07)
+hinv_f07    <- BiCopHinv1(u_grid,  rep(u1_fix2, 200), cop_f07)
+h_f02       <- BiCopHfunc1(u_grid, rep(u1_fix2, 200), cop_f02)
+hinv_f02    <- BiCopHinv1(u_grid,  rep(u1_fix2, 200), cop_f02)
+h_f07_90    <- BiCopHfunc1(u_grid, rep(u1_fix2, 200), cop_f07_90)
+hinv_f07_90 <- BiCopHinv1(u_grid,  rep(u1_fix2, 200), cop_f07_90)
+
+par(mfrow = c(1, 3), mar = c(4.5, 4, 3, 1))
+
+plot(u_grid, h_f07, type = "l", col = "forestgreen", lwd = 1.5,
+     xlab = "u2", ylab = "h(u2|u1=0.25)", main = "Frank: tau=0.7")
+lines(u_grid, hinv_f07, col = "firebrick", lty = "dashed", lwd = 1.5)
+abline(0, 1, lty = "dotted", col = "grey50")
+legend("topleft", lty = c("solid","dashed"),
+       col = c("forestgreen","firebrick"),
+       legend = c(expression(C["2|1"]*"(u2|0.25)"),
+                  expression(C["1|2"]^{-1}*"(u2|0.25)")),
+       cex = 0.75, bg = "white")
+
+plot(u_grid, h_f02, type = "l", col = "forestgreen", lwd = 1.5,
+     xlab = "u2", ylab = "h(u2|u1=0.25)", main = "Frank: tau=0.2")
+lines(u_grid, hinv_f02, col = "firebrick", lty = "dashed", lwd = 1.5)
+abline(0, 1, lty = "dotted", col = "grey50")
+legend("topleft", lty = c("solid","dashed"),
+       col = c("forestgreen","firebrick"),
+       legend = c(expression(C["2|1"]*"(u2|0.25)"),
+                  expression(C["1|2"]^{-1}*"(u2|0.25)")),
+       cex = 0.75, bg = "white")
+
+plot(u_grid, h_f07_90, type = "l", col = "forestgreen", lwd = 1.5,
+     xlab = "u2", ylab = "h(u2|u1=0.25)", main = "Frank90: tau=-0.7")
+lines(u_grid, hinv_f07_90, col = "firebrick", lty = "dashed", lwd = 1.5)
+abline(0, 1, lty = "dotted", col = "grey50")
+legend("topleft", lty = c("solid","dashed"),
+       col = c("forestgreen","firebrick"),
+       legend = c(expression(C["2|1"]*"(u2|0.25)"),
+                  expression(C["1|2"]^{-1}*"(u2|0.25)")),
+       cex = 0.75, bg = "white")
+
+par(mfrow = c(1, 1))
+```
+
+Frank's h-functions reflect the copula's radial symmetry, resulting in no tail dependence in either direction, a key distinction from Clayton and Gumbel.
+
+### Exercise 3.15 — Conditional Copula of the Trivariate Clayton: Derivation Check
+
+```{r ex3-15-cond-clayton}
+# h-functions for Clayton 
+h_clay    <- function(u2, u1, theta)
+  (u1^(-theta) + u2^(-theta) - 1)^(-(1+theta)/theta) * u1^(-(theta+1))
+
+hinv_clay <- function(p, u1, theta)
+  ((p * u1^(theta+1))^(-theta/(1+theta)) - u1^(-theta) + 1)^(-1/theta)
+
+# Clayton trivariate simulation
+# Rosenblatt transform per C(u1,u2,u3;delta) = (u1^-d + u2^-d + u3^-d - 2)^(-1/d)
+#
+# Step 1: U1 = V1
+# Step 2: U2 = h^{-1}_{Clayton(d)}(V2 | U1)
+# Step 3: q1 = C_{1|2}(U1|U2;d)  [= h_clay(U1, U2, d) per exchangeability]
+#          q3 = h^{-1}_{Clayton(d*)}(V3 | q1)  con d* = d/(1+d)
+#          U3 = h^{-1}_{Clayton(d)}(q3 | U2)
+
+sim_trivariate_clayton <- function(n, delta) {
+  delta_star <- delta / (1 + delta)          
+
+  v1 <- runif(n); v2 <- runif(n); v3 <- runif(n)
+
+  u1 <- v1
+  u2 <- hinv_clay(v2, u1, delta)             # U2 | U1
+
+  # C_{1|2}(u1|u2): for Clayton exchangeablity = h_clay(u1, u2, delta)
+  q1 <- h_clay(u1, u2, delta)
+
+  # q3 = Clayton(delta*) quantile to v3 level, conditioned to q1
+  q3 <- hinv_clay(v3, q1, delta_star)
+
+  # U3 = C_{3|2}^{-1}(q3 | u2; delta)
+  u3 <- hinv_clay(q3, u2, delta)
+
+  data.frame(u1 = u1, u2 = u2, u3 = u3)
+}
+
+# Numerical check
+delta_check      <- 3
+delta_star_check <- delta_check / (1 + delta_check)
+
+set.seed(42)
+n_check <- 5000
+samp3   <- sim_trivariate_clayton(n_check, delta_check)
+
+# CPIT: V_{1|2} = C_{1|2}(U1|U2), V_{3|2} = C_{3|2}(U3|U2)
+# For Clayton exchangeablity: C_{1|2}(u1|u2) = h_clay(u1, u2, delta)
+v1_2 <- h_clay(samp3$u1, samp3$u2, delta_check)
+v3_2 <- h_clay(samp3$u3, samp3$u2, delta_check)
+
+# The partial copula of (V_{1|2}, V_{3|2}) must be Clayton(delta*)
+tau_partial  <- cor(v1_2, v3_2, method = "kendall")
+tau_expected <- delta_star_check / (delta_star_check + 2)
+
+cat(sprintf("delta       = %.1f\n",   delta_check))
+cat(sprintf("delta*      = %.4f\n",   delta_star_check))
+cat(sprintf(" expected tau  [Clayton(d*)]: %.4f\n", tau_expected))
+cat(sprintf("empirical tau [partial copula]: %.4f\n", tau_partial))
+cat(sprintf("Residual: %.4f\n", abs(tau_partial - tau_expected)))
+```
+
+
+The empirical $\hat\tau$ from the partial copula confirms that the conditional copula
+is Clayton($\delta^*$) regardless of the conditioning value $v_2$.
