@@ -71,10 +71,12 @@ plot_norm_contour <- function(u1, u2, main = "", ...) {
           col = "steelblue", ...)
 }
 
-# Parse Italian-formatted numbers: strip "%", turn decimal comma into dot
+# Coerce a column to numeric, whether Excel returns it already numeric or as
+# Italian-formatted text ("-14,2%"): strip "%", turn decimal comma into dot.
 parse_ita <- function(x) {
+  if (is.numeric(x)) return(x)                 # Excel already gave numbers
   x <- trimws(as.character(x))
-  x[x == ""] <- NA
+  x[x %in% c("", "NA", "-", "n.d.", "nd")] <- NA
   as.numeric(gsub(",", ".", gsub("%", "", x, fixed = TRUE), fixed = TRUE))
 }
 ```
@@ -123,33 +125,54 @@ become **thematic blocks** of indicators.
 # Data Description and Thematic Groupings
 
 The first five columns are identifiers; the analysis uses the variables from
-column **F** onward. We read the trimmed data set (the original spreadsheet
-contained ~1,000,000 empty trailing rows from Excel, which have been removed).
+column **F** onward. Data are read directly from the Excel workbook (with an
+automatic fall-back to a bundled CSV); the empty trailing rows that Excel keeps
+below the data are dropped, and the numeric indicators are coerced from their
+Italian text formatting (`%`, decimal comma) to plain numbers.
 
 ```{r load-data}
-# The committed CSV holds the 330 real rows in original formatting
-# (Italian decimals and "%"), so the cleaning pipeline is fully transparent.
-raw <- read.csv("data/dataset_comuni_ER.csv",
-                sep = ";", header = TRUE, check.names = FALSE,
-                stringsAsFactors = FALSE, colClasses = "character",
-                fileEncoding = "UTF-8")
+# ---- Data source ----------------------------------------------------------
+# Primary source is the Excel workbook. Set `xlsx_path` to your file; if it is
+# not found (e.g. on another machine) the code falls back to the bundled CSV so
+# the document always knits. Both paths lead to the same cleaning pipeline.
+xlsx_path <- "Db.xlsx"   # e.g. "C:/Users/Utente/OneDrive .../r/Db.xlsx"
 
+if (file.exists(xlsx_path)) {
+  library(readxl)
+  raw <- as.data.frame(read_excel(xlsx_path), stringsAsFactors = FALSE)
+  message("Loaded data from Excel: ", xlsx_path)
+} else {
+  raw <- read.csv("data/dataset_comuni_ER.csv",
+                  sep = ";", header = TRUE, check.names = FALSE,
+                  stringsAsFactors = FALSE, colClasses = "character",
+                  fileEncoding = "UTF-8")
+  message("Excel file not found; loaded bundled CSV instead.")
+}
+
+# Drop empty trailing rows (Excel padding): keep rows with a municipality code
+raw <- raw[!is.na(raw[[2]]) & trimws(as.character(raw[[2]])) != "", ]
 cat(sprintf("Rows: %d   Columns: %d\n", nrow(raw), ncol(raw)))
+
+# The pipeline reads columns by position (A-E ids, F-G flags, H-U indicators).
+# Guard against an unexpected layout.
+if (ncol(raw) < 21)
+  stop("Expected at least 21 columns (A-U); found ", ncol(raw),
+       ". Check the sheet/column order of the Excel file.")
 
 # --- Identifiers (columns A-E) ---
 ids <- data.frame(
-  cod_cat   = raw[[1]],
-  cod_istat = raw[[2]],
-  comune    = raw[[3]],
-  prov_sig  = raw[[4]],
-  provincia = raw[[5]],
+  cod_cat   = as.character(raw[[1]]),
+  cod_istat = as.character(raw[[2]]),
+  comune    = as.character(raw[[3]]),
+  prov_sig  = as.character(raw[[4]]),
+  provincia = as.character(raw[[5]]),
   stringsAsFactors = FALSE
 )
 
 # --- Categorical flags (columns F-G), kept out of the copula ---
 flags <- data.frame(
-  ata     = factor(trimws(raw[[6]])),
-  montano = factor(trimws(raw[[7]])),
+  ata     = factor(toupper(trimws(as.character(raw[[6]])))),
+  montano = factor(toupper(trimws(as.character(raw[[7]])))),
   stringsAsFactors = FALSE
 )
 
