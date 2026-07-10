@@ -1,7 +1,7 @@
 ---
 title: "Analyzing Dependent Data with Vine Copulas"
-subtitle: "Chapter 10 — Case Study: Dependence Among Socio-Economic Indicators of Emilia-Romagna Municipalities"
-author: "Czado (2019) — R Reproduction, adapted to an original dataset"
+subtitle: "Chapter 10 - Case Study: Dependence Among Socio-Economic Indicators of Emilia-Romagna Municipalities"
+author: "Czado (2019) - R Reproduction, adapted to an original dataset"
 date: "`r Sys.Date()`"
 output:
   pdf_document:
@@ -84,16 +84,16 @@ parse_ita <- function(x) {
 Chapter 10 of Czado (2019) studies the dependence structure among the daily
 values of German DAX stocks. The workflow is:
 
-1. **Data description and sector groupings** — group the variables (stocks)
+1. **Data description and sector groupings** - group the variables (stocks)
    into sectors;
-2. **Marginal models** — remove the serial time dependence of each series
+2. **Marginal models** - remove the serial time dependence of each series
    with a `GARCH(1,1)` model and map to copula data via the probability
    integral transform (PIT);
-3. **Finding representatives of sectors** — within each sector, use a C-vine
+3. **Finding representatives of sectors** - within each sector, use a C-vine
    to rank variables by dependence strength and pick a representative;
-4. **Dependence among representatives** — fit R-, C- and D-vine copulas,
+4. **Dependence among representatives** - fit R-, C- and D-vine copulas,
    inspect normalized contours and pair-copula families;
-5. **Model comparison** — AIC/BIC and (non-nested) Vuong tests;
+5. **Model comparison** - AIC/BIC and (non-nested) Vuong tests;
 6. **Interpretive remarks.**
 
 We reproduce *the same type of analysis* on an original data set, and we adapt
@@ -110,7 +110,7 @@ become **thematic blocks** of indicators.
 * *No time dimension.* The observations are municipalities, not time points.
   There is **no serial dependence to remove**, so the `GARCH(1,1)` step of
   Sect. 10.2 does not apply. It is replaced by the **direct empirical PIT** to
-  pseudo-observations $u = \mathrm{rank}(x)/(n+1)$ — the same device Czado uses
+  pseudo-observations $u = \mathrm{rank}(x)/(n+1)$ - the same device Czado uses
   for the cross-sectional examples of the earlier chapters (e.g. the WINE data
   in Chapter 1). Because the copula is built on **ranks**, the analysis is
   invariant to monotone rescaling of the margins and robust to marginal
@@ -132,7 +132,7 @@ contained ~1,000,000 empty trailing rows from Excel, which have been removed).
 raw <- read.csv("data/dataset_comuni_ER.csv",
                 sep = ";", header = TRUE, check.names = FALSE,
                 stringsAsFactors = FALSE, colClasses = "character",
-                encoding = "UTF-8")
+                fileEncoding = "UTF-8")
 
 cat(sprintf("Rows: %d   Columns: %d\n", nrow(raw), ncol(raw)))
 
@@ -186,7 +186,7 @@ cat(sprintf("Municipalities: %d   Numeric indicators: %d\n", nrow(dat), ncol(X))
 
 The **14 numeric indicators** are organized into **four thematic blocks**.
 These groupings play the role of the *sectors* in Chapter 10 and are the only
-modelling choice that requires domain judgement — they are defined once here
+modelling choice that requires domain judgement - they are defined once here
 and drive the rest of the document, so they are easy to revise.
 
 ```{r blocks}
@@ -231,7 +231,7 @@ restrict the copula analysis to the `r sum(complete.cases(dat[, short]))`
 complete cases. One indicator, *Var.% firms*, contains an extreme value
 (municipality `MORDANO`, about $-858\%$). Since the copula is fitted on
 **ranks**, such an outlier only becomes the most extreme rank and does **not**
-distort the dependence estimates — this is one practical advantage of the
+distort the dependence estimates - this is one practical advantage of the
 copula approach and is the reason we do not delete the observation.
 
 ```{r complete-cases}
@@ -275,7 +275,7 @@ block. Czado exploits the fact that the **root node of a C-vine** is the
 variable with the strongest overall dependence to the others. We use exactly
 this ranking criterion: within a block, the representative is the indicator
 with the **largest sum of absolute empirical Kendall's $\tau$** to the other
-block members — the quantity a C-vine maximizes when selecting its first root
+block members - the quantity a C-vine maximizes when selecting its first root
 node. For completeness we also fit the within-block C-vine and report the root
 it selects; the two agree.
 
@@ -365,7 +365,7 @@ estimation via `RVineStructureSelect` / `RVineCopSelect`, allowing for
 
 * all implemented pair-copula families (`rv`, `cv`, `dv`),
 * only Gaussian and Student *t* families (`rvt`),
-* only the Gaussian family — i.e. a Gaussian copula (`rvg`).
+* only the Gaussian family - i.e. a Gaussian copula (`rvg`).
 
 ```{r vine-fits}
 # --- R-vines (type = 0) ---
@@ -434,7 +434,7 @@ tryCatch(
 
 For the R-vine allowing all families we report, per edge, the selected family,
 its parameters and the implied Kendall's $\tau$ and upper/lower tail-dependence
-coefficients — the content of Table 10.3.
+coefficients - the content of Table 10.3.
 
 ```{r par-table}
 # Walk the RVineMatrix and turn every active edge into one table row.
@@ -512,7 +512,7 @@ is insufficient.
 ## Non-nested Comparison: Vuong Tests
 
 The Vuong test (Sect. 9.3) compares non-nested models. We reproduce the
-within/between-class comparisons of Tables 10.6–10.7. A statistic significantly
+within/between-class comparisons of Tables 10.6-10.7. A statistic significantly
 positive favours the first model, significantly negative the second.
 
 ```{r vuong}
@@ -554,7 +554,7 @@ figures produced above, which are computed at knit time).
   *share of low-income taxpayers* and the *employment rate*
   ($\hat\tau \approx -0.58$): municipalities with more employment have fewer
   low-income taxpayers. The **employment rate** behaves as a hub variable,
-  connecting the demographic, real-estate and fiscal blocks — the analogue of
+  connecting the demographic, real-estate and fiscal blocks - the analogue of
   the central role played by SIEMENS/BASF in the DAX network.
 * **Pair-copula families.** As is typical, the strongest (first-tree) edges are
   well described by elliptical (Gaussian/Student *t*) copulas, while weaker
@@ -562,7 +562,7 @@ figures produced above, which are computed at knit time).
   contours above make this visible.
 * **Model choice.** The information criteria and Vuong tests quantify whether
   the flexible vine classes improve on the Gaussian copula and whether the R-,
-  C- and D-vine specifications differ materially — the same questions Chapter 10
+  C- and D-vine specifications differ materially - the same questions Chapter 10
   answers for the DAX.
 
 As Czado notes, a good dependence model is only one building block: a natural
